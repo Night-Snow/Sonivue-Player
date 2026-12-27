@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="声形 SONIVUE：扫描本地音乐文件夹、读取歌曲信息与封面、以 Three.js + GLSL 音频可视化为舞台的完整播放器。">
+<meta name="description" content="声形 SONIVUE：一款可以播放本地音乐、显示封面歌词和随音乐变化画面的音乐播放器。">
 <title>声形 SONIVUE PLAYER · 本地音乐播放器</title>
 <script>
   /* 提前套用已保存的主题与布局开关，避免首屏先画默认布局再跳一下 */
@@ -25,9 +25,10 @@
     rootEl.dataset.now = flag('now');
     rootEl.dataset.legend = flag('legend');
     rootEl.dataset.lyric = flag('lyrics');
-    rootEl.dataset.cursor = saved.cursor === true ? 'drawn' : 'system';
+    rootEl.dataset.cursorStyle = saved.cursorStyle === 'star' || saved.cursorStyle === 'glow' ? saved.cursorStyle : 'arrow';
+    rootEl.dataset.cursor = saved.cursorStyle === undefined || saved.cursor !== false ? 'drawn' : 'system';
     /* 可视化模式只影响场景与图例语义，首帧就得对，否则会先闪一下轨迹图例 */
-    rootEl.dataset.viz = saved.visualMode === 'hop' ? 'hop' : saved.visualMode === 'piano' ? 'piano' : 'trails';
+    rootEl.dataset.viz = saved.visualMode === 'piano' ? 'piano' : 'trails';
   } catch (e) {}
 </script>
 <link rel="stylesheet" href="/src/app/app.css">
@@ -62,7 +63,7 @@
 </svg>
 
 
-<canvas id="gl" aria-label="Three.js + GLSL 音频可视化画布"></canvas>
+<canvas id="gl" aria-label="随音乐变化的播放画面"></canvas>
 
 <div class="app" id="app">
   <aside class="sidebar" aria-label="应用导航">
@@ -77,13 +78,13 @@
     </div>
     <nav class="nav" aria-label="主导航">
       <span class="nav-label">播放</span>
-      <a class="nav-item" href="#player" data-view-link="player" aria-label="舞台：可视化播放" title="舞台">
+      <a class="nav-item" href="#player" data-view-link="player" aria-label="舞台：歌曲与画面" title="舞台">
         <span class="nav-icon"><svg aria-hidden="true"><use href="#ph-play-fill"/></svg></span>
-        <span class="nav-copy"><strong>舞台</strong><small>可视化播放</small></span>
+        <span class="nav-copy"><strong>舞台</strong><small>歌曲与画面</small></span>
       </a>
-      <a class="nav-item" href="#library" data-view-link="library" aria-label="歌单：本地曲库" title="歌单">
+      <a class="nav-item" href="#library" data-view-link="library" aria-label="歌单：本地音乐" title="歌单">
         <span class="nav-icon"><svg aria-hidden="true"><use href="#ph-music-note"/></svg></span>
-        <span class="nav-copy"><strong>歌单</strong><small>本地曲库</small></span>
+        <span class="nav-copy"><strong>歌单</strong><small>本地音乐</small></span>
         <span class="nav-count" id="navLibraryCount">0</span>
       </a>
       <span class="nav-label nav-label-system">应用</span>
@@ -96,7 +97,7 @@
         <span class="nav-copy"><strong>关于</strong><small>版本与更新</small></span>
       </a>
     </nav>
-    <a class="sidebar-now" id="sidebarNow" href="#player" aria-label="查看正在播放的舞台" title="查看舞台">
+    <a class="sidebar-now" id="sidebarNow" href="#player" aria-label="查看正在播放的歌曲" title="正在播放">
       <span class="sidebar-now-cover" aria-hidden="true"><svg><use href="#ph-music-note"/></svg></span>
       <span class="sidebar-now-copy">
         <small>当前曲目</small>
@@ -104,7 +105,7 @@
         <span id="sideNowArtist">从歌单选择音乐</span>
       </span>
     </a>
-    <div class="sidebar-foot"><span class="local-dot" aria-hidden="true"></span>本地运行 · 数据不上传</div>
+    <div class="sidebar-foot"><span class="local-dot" aria-hidden="true"></span>本地播放 · 歌曲不会上传</div>
   </aside>
 
   <div class="shell-main">
@@ -112,11 +113,10 @@
       <div class="view-heading">
         <span class="eyebrow" id="viewKicker">正在播放</span>
         <h1 id="viewTitle">舞台</h1>
-        <p id="viewDescription">让音乐驱动轨迹、柱阵与琴键</p>
+        <p id="viewDescription" hidden></p>
       </div>
       <div class="topbar-tools">
         <div class="chips">
-          <span class="chip" id="chipGL">WebGL <strong>检测中</strong></span>
           <span class="chip chip-key" id="chipFps">FPS <strong>—</strong></span>
           <span class="chip" id="chipQ">画质 <strong>高</strong></span>
         </div>
@@ -129,13 +129,13 @@
     <main class="view-host" id="viewHost">
       <section class="page page-player" data-view-panel="player" aria-labelledby="viewTitle">
         <div class="workspace">
-    <main class="stage-area" aria-label="可视化舞台">
+    <main class="stage-area" aria-label="播放画面与歌曲信息">
       <div class="center-hint" id="hint">
-        <h2>把音乐交给我</h2>
-        <p>扫描本地文件夹，四条轨迹会按各自的频段节奏折向前进</p>
+        <h2>还没有添加音乐</h2>
+        <p>从电脑中选择歌曲或文件夹，开始播放</p>
         <div class="hint-actions">
-          <button class="btn primary" id="btnHintScan" type="button">扫描文件夹</button>
-          <button class="btn" id="btnHintPick" type="button">选择音频文件</button>
+          <button class="btn primary" id="btnHintScan" type="button">添加音乐文件夹</button>
+          <button class="btn" id="btnHintPick" type="button">选择歌曲</button>
         </div>
       </div>
 
@@ -148,7 +148,7 @@
         </div>
         <div class="now-info">
           <span class="eyebrow">正在播放</span>
-          <h2 id="nowTitle">未载入音频</h2>
+          <h2 id="nowTitle">还没有正在播放的歌曲</h2>
           <p class="now-artist" id="nowArtist">—</p>
           <p class="now-album" id="nowAlbum">—</p>
           <dl class="now-meta" id="nowMeta"></dl>
@@ -161,65 +161,57 @@
         </div>
       </section>
 
-      <!-- 图例按可视化模式二选一：四频段图例是轨迹专属，跳跃模式只说明音乐到动作的映射 -->
-      <div class="viz-legend viz-legend-trails" id="bands" aria-label="四条轨迹绑定的频段"></div>
-      <div class="viz-legend viz-legend-hop" aria-label="跳跃模式的音乐映射">
-        <span class="legend-chip"><span class="legend-dot"></span><b>节拍</b> 跳跃</span>
-        <span class="legend-chip"><span class="legend-dot"></span><b>低频</b> 柱高</span>
-        <span class="legend-chip"><span class="legend-dot"></span><b>音量</b> 力度</span>
-        <span class="legend-chip"><span class="legend-dot"></span><b>高频</b> 粒子</span>
-      </div>
-      <div class="viz-legend viz-legend-piano" aria-label="钢琴模式的音乐映射">
-        <span class="legend-chip"><span class="legend-dot"></span><b>旋律</b> 主角</span>
-        <span class="legend-chip"><span class="legend-dot"></span><b>onset</b> 伴奏</span>
-        <span class="legend-chip"><span class="legend-dot"></span><b>能量</b> 力度</span>
-        <span class="legend-chip"><span class="legend-dot"></span><b>高频</b> 星尘</span>
+      <!-- 图例随画面风格切换，名称只描述声音与画面的关系 -->
+      <div class="viz-legend viz-legend-trails" id="bands" aria-label="不同声音对应的画面变化"></div>
+      <div class="viz-legend viz-legend-piano" aria-label="钢琴画面中的声音变化">
+        <span class="legend-chip"><span class="legend-dot"></span><b>主旋律</b> 点亮的琴键</span>
+        <span class="legend-chip"><span class="legend-dot"></span><b>伴奏</b> 跳动的光点</span>
+        <span class="legend-chip"><span class="legend-dot"></span><b>声音强弱</b> 明亮程度</span>
+        <span class="legend-chip"><span class="legend-dot"></span><b>高音细节</b> 闪烁的星光</span>
       </div>
     </main>
 
-    <!-- 右：音乐驱动参数与引擎通道 -->
-    <aside class="inspector" id="inspector" aria-label="音乐驱动参数与引擎通道">
+    <!-- 右：随音乐变化的声音数据与画面元素 -->
+    <aside class="inspector" id="inspector" aria-label="声音与画面">
       <div class="inspector-head">
-        <h2>引擎状态</h2>
-        <button class="icon-btn small" id="btnCollapseInspector" type="button" aria-label="收起引擎状态栏" title="收起引擎状态栏">
+        <h2>声音与画面</h2>
+        <button class="icon-btn small" id="btnCollapseInspector" type="button" aria-label="收起声音与画面" title="收起声音与画面">
           <svg aria-hidden="true"><use href="#ph-caret-right"/></svg>
         </button>
       </div>
       <div class="inspector-scroll">
         <section class="sect">
-          <h3 class="viz-only-trails">四频段轨迹</h3>
-          <p class="sect-note viz-only-trails">每个点只认自己频段的节拍折向，圆点随该频段的 onset 脉冲。</p>
-          <h3 class="viz-only-hop">跳跃映射</h3>
-          <p class="sect-note viz-only-hop">节拍推动角色跳向下一根柱子并压在拍上，低频塑造脚下的世界，全曲相对音量决定起跳力度，高频点亮周围空间。</p>
-          <h3 class="viz-only-piano">钢琴映射</h3>
-          <p class="sect-note viz-only-piano">离线分析逐帧提取主旋律音高，化作暖色主角音符；四路频段 onset 退居为冷色伴奏点缀，力度决定发光与上升高度，视野跟随旋律音区平移。</p>
+          <h3 class="viz-only-trails">流光轨迹</h3>
+          <p class="sect-note viz-only-trails">不同的声音会让光线改变方向，节奏会带来明暗变化。</p>
+          <h3 class="viz-only-piano">钢琴律动</h3>
+          <p class="sect-note viz-only-piano">主旋律会点亮琴键，伴奏像光点一样跳动。声音越强，光越亮，画面也会跟着旋律移动。</p>
           <div id="bandRows" class="bands"></div>
         </section>
         <section class="sect">
-          <h3>音乐驱动参数</h3>
-          <p class="sect-note">每帧从 AnalyserNode 提取，快起慢落平滑后送进 shader。</p>
+          <h3>声音变化</h3>
+          <p class="sect-note">这些数值会随着音乐变化，用来表现节奏、明暗和画面的起伏。</p>
           <div id="params"></div>
           <div class="field">
-            <label for="sens">总灵敏度 <output id="sensOut">1.0×</output></label>
-            <input type="range" id="sens" min="0.4" max="2.2" step="0.1" value="1" aria-label="总灵敏度">
+            <label for="sens">画面响应强度 <output id="sensOut">1.0×</output></label>
+            <input type="range" id="sens" min="0.4" max="2.2" step="0.1" value="1" aria-label="画面响应强度">
           </div>
         </section>
         <section class="sect">
-          <h3>引擎通道</h3>
+          <h3>画面元素</h3>
           <div class="toggles">
-            <label><input type="checkbox" id="tgLines" aria-label="视野内轨迹通道" checked><span>视野内轨迹</span></label>
-            <label><input type="checkbox" id="tgParticles" aria-label="空间星尘通道" checked><span>空间星尘</span></label>
-            <label><input type="checkbox" id="tgFeedback" aria-label="屏幕余晖通道"><span>屏幕余晖</span></label>
-            <label><input type="checkbox" id="tgBloom" aria-label="Bloom 辉光通道" checked><span>Bloom 辉光</span></label>
+            <label><input type="checkbox" id="tgLines" aria-label="音乐轨迹" checked><span>音乐轨迹</span></label>
+            <label><input type="checkbox" id="tgParticles" aria-label="星光" checked><span>星光</span></label>
+            <label><input type="checkbox" id="tgFeedback" aria-label="柔和拖影"><span>柔和拖影</span></label>
+            <label><input type="checkbox" id="tgBloom" aria-label="光晕" checked><span>光晕</span></label>
           </div>
           <div class="fields">
             <div class="field">
-              <label for="turn">折角幅度 <output id="turnOut">1.0×</output></label>
-              <input type="range" id="turn" min="0.4" max="2.2" step="0.1" value="1" aria-label="折角幅度">
+              <label for="turn">转折幅度 <output id="turnOut">1.0×</output></label>
+              <input type="range" id="turn" min="0.4" max="2.2" step="0.1" value="1" aria-label="转折幅度">
             </div>
             <div class="field">
-              <label for="camLag">相机跟随 <output id="camLagOut">1.0×</output></label>
-              <input type="range" id="camLag" min="0.2" max="2.5" step="0.1" value="1" aria-label="相机跟随平滑度">
+              <label for="camLag">镜头跟随 <output id="camLagOut">1.0×</output></label>
+              <input type="range" id="camLag" min="0.2" max="2.5" step="0.1" value="1" aria-label="镜头跟随程度">
             </div>
             <div class="field">
               <label for="glow">发光强度 <output id="glowOut">1.0×</output></label>
@@ -236,27 +228,27 @@
         <div class="library-shell">
           <div class="library-head">
             <div>
-              <span class="page-kicker">本地媒体</span>
+              <span class="page-kicker">本地音乐</span>
               <h2>我的歌单</h2>
-              <p id="scanStatus">尚未扫描本地音乐</p>
+              <p id="scanStatus">还没有添加本地音乐</p>
             </div>
             <div class="library-actions">
               <button class="btn primary" id="btnScan" type="button">
                 <svg aria-hidden="true"><use href="#ph-folder"/></svg>
-                扫描文件夹
+                添加音乐文件夹
               </button>
-              <button class="btn" id="btnPick" type="button" title="选择音频文件">选择文件</button>
+              <button class="btn" id="btnPick" type="button" title="选择歌曲">选择歌曲</button>
             </div>
           </div>
           <div class="library-tools">
             <label class="search-wrap">
               <svg aria-hidden="true"><use href="#ph-magnifying-glass"/></svg>
-              <input type="search" id="search" placeholder="搜索标题 / 艺术家 / 专辑" aria-label="搜索曲库">
+              <input type="search" id="search" placeholder="搜索标题 / 艺术家 / 专辑" aria-label="搜索歌单">
             </label>
             <div class="sort-row">
               <label for="sort">排序</label>
               <select id="sort" aria-label="播放列表排序">
-                <option value="default">扫描顺序</option>
+                <option value="default">添加顺序</option>
                 <option value="title">按标题</option>
                 <option value="artist">按艺术家</option>
                 <option value="duration">按时长</option>
@@ -267,16 +259,16 @@
           <div class="library-scroll">
             <div class="empty" id="emptyState">
               <svg aria-hidden="true"><use href="#ph-folder-plus"/></svg>
-              <strong>曲库还是空的</strong>
-              <p>点「扫描文件夹」选一个音乐目录，或把音频 / 文件夹拖进窗口。</p>
+              <strong>歌单里还没有歌曲</strong>
+              <p>点击「添加音乐文件夹」选择歌曲所在的位置，也可以把歌曲或文件夹拖进窗口。</p>
             </div>
             <ol class="playlist" id="playlist"></ol>
           </div>
           <div class="library-foot">
             <span>曲目只保存在这台设备上</span>
             <div>
-              <button class="link-btn" id="btnRestore" type="button">恢复上次曲库</button>
-              <button class="link-btn danger" id="btnClear" type="button">清空曲库</button>
+              <button class="link-btn" id="btnRestore" type="button">载入之前的歌单</button>
+              <button class="link-btn danger" id="btnClear" type="button">清空歌单</button>
             </div>
           </div>
         </div>
@@ -288,7 +280,7 @@
             <div class="card-head">
               <span class="card-kicker">外观</span>
               <h2>界面主题</h2>
-              <p>舞台保持深色以获得发光效果；主题作用于界面层与轨迹配色。</p>
+              <p>播放画面会保持深色，界面颜色会随所选主题变化，也会用于调整播放画面的配色。</p>
             </div>
             <div class="theme-grid" id="themePresets" role="group" aria-label="界面主题预设"></div>
             <div class="field">
@@ -302,31 +294,30 @@
 
           <section class="panel-card settings-card">
             <div class="card-head">
-              <span class="card-kicker">舞台</span>
-              <h2>可视化与显示</h2>
-              <p>选择音乐到画面的映射方式，并决定舞台上显示哪些信息。</p>
+              <span class="card-kicker">播放画面</span>
+              <h2>画面与显示</h2>
+              <p>选择播放歌曲时呈现的画面风格，并设置播放页上显示的内容。</p>
             </div>
             <div class="field">
-              <label>可视化模式</label>
-              <div class="viz-modes" role="radiogroup" aria-label="可视化模式">
-                <label><input type="radio" name="visualMode" value="trails" checked><span>四频段轨迹</span></label>
-                <label><input type="radio" name="visualMode" value="hop"><span>浮空柱跳跃</span></label>
+              <label>画面风格</label>
+              <div class="viz-modes" role="radiogroup" aria-label="画面风格">
+                <label><input type="radio" name="visualMode" value="trails" checked><span>流光轨迹</span></label>
                 <label><input type="radio" name="visualMode" value="piano"><span>虚拟钢琴</span></label>
               </div>
             </div>
             <div class="field viz-only-piano">
-              <label for="pianoZoom">钢琴视野远近 <output id="pianoZoomOut">特写</output></label>
-              <input type="range" id="pianoZoom" min="0" max="1" step="0.01" value="0" aria-label="钢琴视野远近">
-              <p class="field-hint">拉到底即完整 88 键，琴身随视野拉远渐显，此时机位停在键盘正中、不再左右跟随。</p>
+              <label for="pianoZoom">钢琴画面远近 <output id="pianoZoomOut">特写</output></label>
+              <input type="range" id="pianoZoom" min="0" max="1" step="0.01" value="0" aria-label="钢琴画面远近">
+              <p class="field-hint">拉近时聚焦正在演奏的区域，拉远后可以看到整架钢琴。</p>
             </div>
             <div class="setting-group">
-              <h3>舞台叠加内容</h3>
+              <h3>播放页显示内容</h3>
               <div class="option-list">
-                <label><input type="checkbox" id="optInspector" checked><span>引擎状态栏</span></label>
+                <label><input type="checkbox" id="optInspector" checked><span>声音与画面面板</span></label>
                 <label><input type="checkbox" id="optNow" checked><span>歌曲信息与封面</span></label>
-                <label><input type="checkbox" id="optLegend" checked><span>模式图例</span></label>
+                <label><input type="checkbox" id="optLegend" checked><span>声音说明</span></label>
                 <label><input type="checkbox" id="optLyrics" checked><span>歌词</span></label>
-                <label><input type="checkbox" id="optPalette" checked><span>主题色同步到可视化轨迹</span></label>
+                <label><input type="checkbox" id="optPalette" checked><span>画面配色跟随界面主题</span></label>
               </div>
             </div>
           </section>
@@ -335,7 +326,7 @@
             <div class="card-head">
               <span class="card-kicker">歌词</span>
               <h2>歌词同步</h2>
-              <p>校准歌词时间与字号，当前行会在舞台中央自动跟随。</p>
+              <p>调整歌词出现的时间与字号，当前歌词会自动显示在播放画面中。</p>
             </div>
             <div class="field">
               <label for="lyricOffset">歌词时间偏移 <output id="lyricOffsetOut">0.0 s</output></label>
@@ -351,34 +342,42 @@
             <div class="card-head">
               <span class="card-kicker">沉浸</span>
               <h2>全屏与窗口</h2>
-              <p>这些选项只影响全屏指针或桌面窗口的关闭行为。</p>
+              <p>设置全屏时的鼠标指针，以及关闭窗口后是否继续在后台播放。</p>
             </div>
             <div class="option-list">
-              <label><input type="checkbox" id="optCursor"><span>全屏使用自绘指针</span></label>
+              <label><input type="checkbox" id="optCursor" checked><span>全屏时使用自定义鼠标指针</span></label>
               <label><input type="checkbox" id="optCloseToTray"><span>关闭窗口时最小化到系统托盘</span></label>
+            </div>
+            <div class="field">
+              <label for="cursorStyle">鼠标指针样式</label>
+              <select id="cursorStyle" aria-label="全屏鼠标指针样式">
+                <option value="arrow" selected>经典箭头（默认）</option>
+                <option value="star">四角星</option>
+                <option value="glow">柔光圆圈</option>
+              </select>
             </div>
             <p class="field-hint">开启托盘后，点关闭不会退出，音乐会在后台继续播放；退出请用托盘图标右键「退出」。仅在桌面版生效。</p>
           </section>
 
           <section class="panel-card settings-card">
             <div class="card-head">
-              <span class="card-kicker">效率</span>
+              <span class="card-kicker">操作</span>
               <h2>快捷键</h2>
-              <p>输入控件获得焦点时，播放器快捷键会自动让位。</p>
+              <p>输入文字或调整选项时，播放快捷键会暂时停用。</p>
             </div>
             <div class="shortcut-grid">
               <span><kbd>空格</kbd> 播放 / 暂停</span><span><kbd>← →</kbd> 快退 / 快进 5 秒</span>
               <span><kbd>↑ ↓</kbd> 音量</span><span><kbd>F</kbd> 全屏</span>
               <span><kbd>S</kbd> 随机</span><span><kbd>L</kbd> 循环</span>
-              <span><kbd>V</kbd> 切换可视化</span><span><kbd>M</kbd> 静音</span>
+              <span><kbd>V</kbd> 切换画面风格</span><span><kbd>M</kbd> 静音</span>
             </div>
           </section>
 
           <section class="panel-card settings-card settings-reset">
             <div class="card-head">
-              <span class="card-kicker">维护</span>
+              <span class="card-kicker">重置</span>
               <h2>恢复默认</h2>
-              <p>恢复主题、强调色、显示内容、歌词与窗口偏好。本地曲库不会被清空。</p>
+              <p>恢复主题、强调色、显示内容、歌词与窗口设置，不会删除歌单里的歌曲。</p>
             </div>
             <button class="btn" id="btnResetSettings" type="button">恢复默认设置</button>
           </section>
@@ -390,7 +389,7 @@
           <section class="panel-card about-hero">
             <img class="about-icon" id="aboutIcon" alt="声形 SONIVUE 软件图标" width="72" height="72">
             <div>
-              <span class="card-kicker">本地可视化音乐播放器</span>
+              <span class="card-kicker">本地音乐播放器</span>
               <h2 id="aboutName">声形 SONIVUE</h2>
               <p class="about-sub">Sonivue Player</p>
             </div>
@@ -400,14 +399,14 @@
               <span class="about-dot" aria-hidden="true">·</span>
               <span id="aboutLicense">Apache-2.0</span>
             </p>
-            <p class="about-intro">扫描本机音乐文件夹，解析标签与封面，把音频特征实时驱动成 GLSL 轨迹可视化。所有数据留在本机，不上传任何内容。</p>
+            <p class="about-intro">可以播放电脑里的歌曲，显示封面、歌词和随音乐变化的画面。所有内容都留在本机，不会上传。</p>
           </section>
 
           <section class="panel-card about-release">
             <div class="card-head">
-              <span class="card-kicker">发行</span>
+              <span class="card-kicker">版本</span>
               <h2>版本与更新</h2>
-              <p>查看源码仓库，或通过 GitHub Release 检查是否有新版本。</p>
+              <p>查看开源项目，或前往发布页面检查是否有新版本。</p>
             </div>
             <div class="about-actions">
               <button class="btn primary" id="btnRepo" type="button">GitHub 仓库</button>
@@ -466,7 +465,7 @@
       </div>
     </div>
     <div class="dock-foot">
-      <span id="status" role="status" aria-live="polite">等待本地文件</span>
+      <span id="status" role="status" aria-live="polite">还没有添加歌曲</span>
       <span class="shortcuts">空格 播放/暂停 · ←→ 跳转 · ↑↓ 音量 · F 全屏 · S 随机 · L 循环</span>
     </div>
   </footer>
@@ -476,16 +475,18 @@
 <div class="drop" id="drop" aria-hidden="true">
   <div>
     <svg width="48" height="48" style="margin:0 auto" aria-hidden="true"><use href="#ph-tray-arrow-down"/></svg>
-    <div style="margin-top:14px">松手即可加入曲库</div>
-    <p>支持音频文件与整个文件夹</p>
+    <div style="margin-top:14px">松手即可添加到歌单</div>
+    <p>支持歌曲文件与整个文件夹</p>
   </div>
 </div>
 
 <div id="cursor" aria-hidden="true">
-  <svg viewBox="0 0 12 18" aria-hidden="true"><path d="M0 0v15.6l3.9-3.6 2.3 5.4 2.9-1.3-2.4-5.3h5.1z" fill="#F3F8F7" stroke="#0A0E11" stroke-width="1.3" stroke-linejoin="round"/></svg>
+  <svg class="cursor-arrow" viewBox="0 0 12 18" aria-hidden="true"><path d="M0 0v15.6l3.9-3.6 2.3 5.4 2.9-1.3-2.4-5.3h5.1z" fill="#F3F8F7" stroke="#0A0E11" stroke-width="1.3" stroke-linejoin="round"/></svg>
+  <svg class="cursor-star" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 1C15.6 8.8 19.2 12.4 27 14C19.2 15.6 15.6 19.2 14 27C12.4 19.2 8.8 15.6 1 14C8.8 12.4 12.4 8.8 14 1Z" fill="currentColor"/></svg>
+  <span class="cursor-glow"></span>
 </div>
 
-<input type="file" id="file" aria-label="选择本地音频文件" accept="audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.aiff" multiple>
+<input type="file" id="file" aria-label="选择本地歌曲" accept="audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.aiff" multiple>
 <input type="file" id="dirInput" aria-label="选择本地音乐文件夹" webkitdirectory directory multiple>
 <audio id="audio" preload="metadata"></audio>
 

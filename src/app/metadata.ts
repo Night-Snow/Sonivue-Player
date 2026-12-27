@@ -20,10 +20,26 @@ export interface TrackMeta {
   sampleRate: number;
   channels: number;
   format: string;
-  cover: string | null;
+  /** 原始封面 Blob；运行时 objectURL 由 Track 层只创建一次 */
+  coverBlob: Blob | null;
   coverMime: string;
   /** 内嵌歌词原文（LRC 文本；SYLT 已转成 LRC，无内嵌歌词时为空串） */
   lyrics: string;
+}
+
+/** 标签解析只依赖按偏移取字节，不要求桌面把整首音频先读成 File。 */
+export interface AudioSource {
+  readonly name: string;
+  readonly size: number;
+  read(offset: number, length: number): Promise<ArrayBuffer>;
+}
+
+export function fileAudioSource(file: File): AudioSource {
+  return {
+    name: file.name,
+    size: file.size,
+    read: (offset, length) => file.slice(offset, offset + length).arrayBuffer(),
+  };
 }
 
 type FieldKey = 'title' | 'artist' | 'album' | 'year' | 'trackNo' | 'genre' | 'albumArtist';
@@ -47,10 +63,10 @@ interface Draft {
 
 const MAX_SINGLE_READ = 8 * 1024 * 1024;   // 单次偏移读取上限
 const TOTAL_BUDGET = 20 * 1024 * 1024;     // 单文件总读取预算
-const HEAD_WINDOW = 4 * 1024 * 1024;       // ID3 / FLAC 头部窗口
 const OGG_WINDOW = 512 * 1024;             // Ogg 页窗口
 const MAX_TAG = 12 * 1024 * 1024;          // ID3v2 标签上限
 const V1_LEN = 128;
+const READ_AHEAD = 256 * 1024;             // 小偏移读取的预读窗口，减少范围请求数
 
 const ID3V1_GENRES = [
   'Blues', 'Classic Rock', 'Country', 'Dance', 'Disco', 'Funk', 'Grunge', 'Hip-Hop',
@@ -89,16 +105,35 @@ const V23_TEXT: Record<string, FieldKey> = {
 /** 按偏移、带总预算的读取器；越界自动截断，异常吞掉。 */
 class Reader {
   private used = 0;
-  constructor(private readonly file: File, private readonly budget = TOTAL_BUDGET) {}
+  failed = false;
+  private cacheStart = 0;
+  private cache = new Uint8Array(0);
+  constructor(private readonly source: AudioSource, private readonly budget = TOTAL_BUDGET) {}
+  get size(): number { return this.source.size; }
   async read(offset: number, length: number): Promise<Uint8Array> {
     if (!Number.isFinite(offset) || offset < 0 || length <= 0) return new Uint8Array(0);
-    if (offset >= this.file.size || this.used >= this.budget) return new Uint8Array(0);
-    const n = Math.min(length, MAX_SINGLE_READ, this.budget - this.used, this.file.size - offset);
+    if (offset >= this.size || this.used >= this.budget) return new Uint8Array(0);
+    const n = Math.min(length, MAX_SINGLE_READ, this.budget - this.used, this.size - offset);
     if (n <= 0) return new Uint8Array(0);
-    this.used += n;
+    const cacheAt = offset - this.cacheStart;
+    if (cacheAt >= 0 && cacheAt + n <= this.cache.length) return this.cache.subarray(cacheAt, cacheAt + n);
+    // 小读先取一个窗口；同一标签里的后续 header/frame 可直接命中，不重复发 Range 请求。
+    const fetchLen = Math.min(
+      this.size - offset,
+      MAX_SINGLE_READ,
+      this.budget - this.used,
+      Math.max(n, READ_AHEAD),
+    );
+    if (fetchLen <= 0) return new Uint8Array(0);
     try {
-      return new Uint8Array(await this.file.slice(offset, offset + n).arrayBuffer());
+      const raw = await this.source.read(offset, fetchLen);
+      if (raw.byteLength <= 0) return new Uint8Array(0);
+      this.used += raw.byteLength;
+      this.cacheStart = offset;
+      this.cache = new Uint8Array(raw);
+      return this.cache.subarray(0, Math.min(n, this.cache.length));
     } catch {
+      this.failed = true;
       return new Uint8Array(0);
     }
   }
@@ -369,9 +404,9 @@ function parseID3SyncLyrics(f: Uint8Array, d: Draft): void {
 
 /* ── ID3v1（尾部 128 字节） ───────────────────────────── */
 
-async function parseID3v1(r: Reader, file: File, d: Draft): Promise<void> {
-  if (file.size < V1_LEN) return;
-  const b = await r.read(file.size - V1_LEN, V1_LEN);
+async function parseID3v1(r: Reader, d: Draft): Promise<void> {
+  if (r.size < V1_LEN) return;
+  const b = await r.read(r.size - V1_LEN, V1_LEN);
   if (b.length < V1_LEN || tag(b, 0, 3) !== 'TAG') return;
   const s = (a: number, e: number): string => stripLatin1(latin1(b, a, e));
   setField(d, 'title', s(3, 33));
@@ -439,18 +474,18 @@ function parseMoov(b: Uint8Array, d: Draft): void {
     }
   });
 }
-async function parseMP4(r: Reader, file: File, d: Draft): Promise<void> {
+async function parseMP4(r: Reader, d: Draft): Promise<void> {
   // 只按顶层 atom 头偏移跳跃，moov 在文件尾也能定位到
   let off = 0, guard = 0;
-  while (off + 8 <= file.size && guard++ < 4096) {
+  while (off + 8 <= r.size && guard++ < 4096) {
     const h = await r.read(off, 16);
     if (h.length < 8) break;
     let size = u32be(h, 0);
     let hdr = 8;
     if (size === 1) { size = u64be(h, 8); hdr = 16; }
-    else if (size === 0) size = file.size - off;
+    else if (size === 0) size = r.size - off;
     const type = tag(h, 4, 4);
-    if (!Number.isFinite(size) || size < hdr || off + size > file.size) break;
+    if (!Number.isFinite(size) || size < hdr || off + size > r.size) break;
     if (type === 'moov') parseMoov(await r.read(off + hdr, Math.min(size - hdr, MAX_SINGLE_READ)), d);
     off += size;
   }
@@ -528,20 +563,21 @@ function parseVorbisComment(b: Uint8Array, start: number, d: Draft): void {
     }
   }
 }
-async function parseFLAC(r: Reader, file: File, d: Draft): Promise<void> {
-  const head = await r.read(0, Math.min(file.size, HEAD_WINDOW));
-  if (head.length < 4 || tag(head, 0, 4) !== 'fLaC') return;
+async function parseFLAC(r: Reader, d: Draft): Promise<void> {
+  const magic = await r.read(0, 4);
+  if (magic.length < 4 || tag(magic, 0, 4) !== 'fLaC') return;
   let p = 4, guard = 0;
-  while (p + 4 <= file.size && guard++ < 4096) {
-    const hdr = p + 4 <= head.length ? head.subarray(p, p + 4) : await r.read(p, 4);
+  while (p + 4 <= r.size && guard++ < 4096) {
+    const hdr = await r.read(p, 4);
     if (hdr.length < 4) break;
     const last = (hdr[0] & 0x80) !== 0;
     const type = hdr[0] & 0x7f;
     const len = (hdr[1] << 16) | (hdr[2] << 8) | hdr[3];
     const s = p + 4, e = s + len;
-    if (len < 0 || e > file.size) break;
-    // block 超出头部窗口时按偏移单独读这一段
-    const block = e <= head.length ? head.subarray(s, e) : await r.read(s, Math.min(len, MAX_SINGLE_READ));
+    if (len < 0 || e > r.size) break;
+    // 只读需要的元数据块；音频帧与未知块按长度直接跳过。
+    const wanted = type === 0 || type === 4 || type === 6;
+    const block = wanted ? await r.read(s, Math.min(len, MAX_SINGLE_READ)) : new Uint8Array(0);
     if (block.length >= Math.min(len, 4)) {
       if (type === 0) parseStreamInfo(block, d);
       else if (type === 4) parseVorbisComment(block, 0, d);
@@ -558,8 +594,8 @@ const VORBIS_ID = fromChars('\x01vorbis');
 const VORBIS_COMMENT = fromChars('\x03vorbis');
 const OPUS_HEAD = fromChars('OpusHead');
 const OPUS_TAGS = fromChars('OpusTags');
-async function parseOgg(r: Reader, file: File, d: Draft): Promise<void> {
-  const win = await r.read(0, Math.min(file.size, OGG_WINDOW));
+async function parseOgg(r: Reader, d: Draft): Promise<void> {
+  const win = await r.read(0, Math.min(r.size, OGG_WINDOW));
   const parts: Uint8Array[] = [];
   let total = 0, p = 0, guard = 0;
   // OggS 页头 27 字节 + segment table + 载荷；把头部窗口内的页载荷拼起来找包
@@ -618,15 +654,15 @@ function parseINFO(b: Uint8Array, s: number, e: number, d: Draft): void {
     if (p > e) break;
   }
 }
-async function parseWAV(r: Reader, file: File, d: Draft): Promise<void> {
+async function parseWAV(r: Reader, d: Draft): Promise<void> {
   let byteRate = 0, dataLen = 0;
   let p = 12, guard = 0;
-  while (p + 8 <= file.size && guard++ < 4096) {
+  while (p + 8 <= r.size && guard++ < 4096) {
     const h = await r.read(p, 8);
     if (h.length < 8) break;
     const id = tag(h, 0, 4), size = u32le(h, 4);
     const s = p + 8;
-    if (size < 0 || !Number.isSafeInteger(size) || s + size > file.size) break;
+    if (size < 0 || !Number.isSafeInteger(size) || s + size > r.size) break;
     if (id === 'fmt ') {
       const f = await r.read(s, Math.min(size, 40));
       if (f.length >= 12) {
@@ -708,11 +744,11 @@ export function releaseCover(url: string | null): void {
   try { URL.revokeObjectURL(url); } catch { /* 忽略 */ }
 }
 
-export async function readTrackMetadata(file: File): Promise<TrackMeta> {
+export async function readTrackMetadata(source: AudioSource): Promise<TrackMeta> {
   const d = emptyDraft('');
+  const reader = new Reader(source);
   try {
-    d.format = formatFromName(file.name);
-    const reader = new Reader(file);
+    d.format = formatFromName(source.name);
     const magic = await reader.read(0, 16);
     if (!d.format) d.format = formatFromMagic(magic);
     const kind = detectKind(magic, d.format);
@@ -721,26 +757,29 @@ export async function readTrackMetadata(file: File): Promise<TrackMeta> {
     switch (kind) {
       case 'MP3':
       case 'AAC': break; // ID3v2 已处理，ID3v1 在下面统一兜底
-      case 'MP4': await safe(() => parseMP4(reader, file, d)); break;
-      case 'FLAC': await safe(() => parseFLAC(reader, file, d)); break;
-      case 'OGG': await safe(() => parseOgg(reader, file, d)); break;
-      case 'WAV': await safe(() => parseWAV(reader, file, d)); break;
+      case 'MP4': await safe(() => parseMP4(reader, d)); break;
+      case 'FLAC': await safe(() => parseFLAC(reader, d)); break;
+      case 'OGG': await safe(() => parseOgg(reader, d)); break;
+      case 'WAV': await safe(() => parseWAV(reader, d)); break;
       default: break;
     }
     // ID3v1 在尾部，作为 MP3/AAC 的文本兜底（tag 有值时不覆盖）
-    if (kind === 'MP3' || kind === 'AAC') await safe(() => parseID3v1(reader, file, d));
+    if (kind === 'MP3' || kind === 'AAC') await safe(() => parseID3v1(reader, d));
   } catch { /* 顶层异常同样吞掉，绝不阻塞调用方 */ }
 
-  const fb = metaFromFilename(file.name);
+  // 字节源本身失败时让上层跳过该文件；格式不支持/标签损坏仍按无标签元数据接收。
+  if (reader.failed) throw new Error('读取音频标签字节失败：' + source.name);
+
+  const fb = metaFromFilename(source.name);
   if (!d.title) d.title = fb.title;
   if (!d.artist) d.artist = d.albumArtist || fb.artist;
-  let cover: string | null = null;
+  let coverBlob: Blob | null = null;
   if (d.coverBytes && d.coverBytes.length > 0) {
     try {
       const copy = new Uint8Array(d.coverBytes.length);
       copy.set(d.coverBytes);
-      cover = URL.createObjectURL(new Blob([copy], { type: d.coverMime || 'image/jpeg' }));
-    } catch { cover = null; }
+      coverBlob = new Blob([copy], { type: d.coverMime || 'image/jpeg' });
+    } catch { coverBlob = null; }
   }
   return {
     title: d.title,
@@ -753,8 +792,8 @@ export async function readTrackMetadata(file: File): Promise<TrackMeta> {
     sampleRate: finite(d.sampleRate),
     channels: Math.round(finite(d.channels)),
     format: d.format,
-    cover,
-    coverMime: cover ? (d.coverMime || 'image/jpeg') : '',
+    coverBlob,
+    coverMime: coverBlob ? (d.coverMime || 'image/jpeg') : '',
     lyrics: d.lyrics,
   };
 }

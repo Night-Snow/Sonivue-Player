@@ -12,14 +12,21 @@ export interface ThemeState {
 export function loadThemeState(fallback: AppOptions): ThemeState {
   const id = getSetting<string>('theme', 'midnight');
   const known = THEME_PRESETS.some((t) => t.id === id) ? id : 'midnight';
-  const options = { ...fallback, ...getSetting<Partial<AppOptions>>('options', {}) };
+  const stored = getSetting<Partial<AppOptions>>('options', {});
+  const options = { ...fallback, ...stored };
+  // 旧版本的 cursor:false 只是当时的默认值，无法区分用户是否主动关闭。首次读到缺少
+  // cursorStyle 的旧存档时启用新的默认值；之后用户再关闭会连同 cursorStyle 一起保存。
+  if (stored.cursorStyle === undefined) options.cursor = true;
+  if (options.cursorStyle !== 'arrow' && options.cursorStyle !== 'star' && options.cursorStyle !== 'glow') {
+    options.cursorStyle = fallback.cursorStyle;
+  }
   // 数值选项要兜底：存进 0 或 NaN 会让歌词层直接塌掉
   if (!Number.isFinite(options.lyricScale)) options.lyricScale = fallback.lyricScale;
   options.lyricScale = Math.min(2, Math.max(0.8, options.lyricScale));
   if (!Number.isFinite(options.pianoZoom)) options.pianoZoom = fallback.pianoZoom;
   options.pianoZoom = Math.min(1, Math.max(0, options.pianoZoom));
   // 模式标识可能来自旧版本存档或被手改过的 localStorage，不认识就退回默认轨迹模式
-  if (options.visualMode !== 'trails' && options.visualMode !== 'hop' && options.visualMode !== 'piano') options.visualMode = fallback.visualMode;
+  if (options.visualMode !== 'trails' && options.visualMode !== 'piano') options.visualMode = fallback.visualMode;
   return {
     id: known,
     accent: getSetting<string | null>('accent', null),
@@ -68,6 +75,7 @@ export function applyTheme(state: ThemeState, visual: VisualEngine | null): stri
   root.dataset.legend = o.legend ? 'on' : 'off';
   root.dataset.lyric = o.lyrics ? 'on' : 'off';
   root.dataset.cursor = o.cursor ? 'drawn' : 'system';
+  root.dataset.cursorStyle = o.cursorStyle === 'star' || o.cursorStyle === 'glow' ? o.cursorStyle : 'arrow';
   // 歌词字号：所有歌词尺寸都从 --lyric-size 派生，这里只改一个系数
   root.style.setProperty('--lyric-scale', String(Math.min(2, Math.max(0.8, o.lyricScale || 1))));
 

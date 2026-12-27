@@ -43,26 +43,37 @@ export interface SavedDir {
   path: string | null;
 }
 
-export async function saveLibrary(tracks: Track[], dir: SavedDir): Promise<void> {
+function storedTrack(t: Track): StoredTrack {
+  return {
+    id: t.id, name: t.name, path: t.path, size: t.size, modifiedMs: t.modifiedMs, addedAt: t.addedAt,
+    title: t.title, artist: t.artist, album: t.album, year: t.year,
+    genre: t.genre, trackNo: t.trackNo, duration: t.duration,
+    sampleRate: t.sampleRate, channels: t.channels, format: t.format,
+    coverMime: t.coverMime, coverBlob: t.coverBlob, handle: t.handle,
+    srcPath: t.srcPath, lyricsText: t.lyricsText,
+  };
+}
+
+async function writeTracks(tracks: Track[], dir: SavedDir, clear: boolean): Promise<void> {
   const db = await openDb();
   try {
     const tx = db.transaction([STORE_TRACKS, STORE_KV], 'readwrite');
     const ts = tx.objectStore(STORE_TRACKS);
-    ts.clear();
-    for (const t of tracks) {
-      const rec: StoredTrack = {
-        id: t.id, name: t.name, path: t.path, size: t.size, addedAt: t.addedAt,
-        title: t.title, artist: t.artist, album: t.album, year: t.year,
-        genre: t.genre, trackNo: t.trackNo, duration: t.duration,
-        sampleRate: t.sampleRate, channels: t.channels, format: t.format,
-        coverMime: t.coverMime, coverBlob: t.coverBlob, handle: t.handle,
-        srcPath: t.srcPath, lyricsText: t.lyricsText,
-      };
-      ts.put(rec);
-    }
+    if (clear) ts.clear();
+    for (const t of tracks) ts.put(storedTrack(t));
     tx.objectStore(STORE_KV).put({ key: 'dir', value: { name: dir.name, handle: dir.handle, path: dir.path } });
     await txDone(tx);
   } finally { db.close(); }
+}
+
+/** 全量重写：用于移除单曲等需要以内存列表为准的操作。 */
+export async function saveLibrary(tracks: Track[], dir: SavedDir): Promise<void> {
+  await writeTracks(tracks, dir, true);
+}
+
+/** 增量导入：只写新增/变化的曲目，不清空已有对象仓库。 */
+export async function saveLibraryIncremental(tracks: Track[], dir: SavedDir): Promise<void> {
+  await writeTracks(tracks, dir, false);
 }
 
 export interface RestoredLibrary {
@@ -98,6 +109,7 @@ export async function loadLibrary(): Promise<RestoredLibrary> {
       }
       tracks.push({
         ...rec,
+        modifiedMs: rec.modifiedMs ?? 0,
         srcPath: rec.srcPath ?? null, // 兼容没有该字段的旧 IndexedDB 记录
         lyricsText: rec.lyricsText ?? '',
         file,

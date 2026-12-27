@@ -256,15 +256,9 @@ ol.playlist{list-style:none;margin:0;padding:0;display:grid;gap:4px}
 .legend-dot{width:8px;height:8px;border-radius:50%;flex:none}
 .legend-chip b{color:var(--ink);font-variant-numeric:tabular-nums}
 :root[data-legend="off"] .viz-legend{display:none}
-/* 两套图例按模式二选一：四频段色块在跳跃模式里没有对应物，反过来也一样 */
-:root[data-viz="hop"] .viz-legend-trails{display:none}
-:root[data-viz="trails"] .viz-legend-hop{display:none}
-:root[data-viz="hop"] .viz-only-trails{display:none}
-:root[data-viz="trails"] .viz-only-hop{display:none}
+/* 钢琴模式隐藏轨迹频段说明；其余模式隐藏钢琴映射 */
 :root[data-viz="piano"] .viz-legend-trails,
-:root[data-viz="piano"] .viz-legend-hop,
-:root[data-viz="piano"] .viz-only-trails,
-:root[data-viz="piano"] .viz-only-hop{display:none}
+:root[data-viz="piano"] .viz-only-trails{display:none}
 :root:not([data-viz="piano"]) .viz-legend-piano,
 :root:not([data-viz="piano"]) .viz-only-piano{display:none}
 /* 钢琴模式：音符从底部琴键升起，dock 会让出底部——收成浮层，
@@ -285,10 +279,6 @@ ol.playlist{list-style:none;margin:0;padding:0;display:grid;gap:4px}
 /* 钢琴是沉浸演奏舞台：两侧曲库/引擎栏一并收起（顶栏保留用于切回），与全屏同款的单列布局 */
 :root[data-view="player"][data-viz="piano"] .workspace{grid-template-columns:minmax(0,1fr)}
 :root[data-view="player"][data-viz="piano"] .inspector{display:none}
-/* 跳跃模式的图例没有实时数值，色点用暖色区分「音乐输入」 */
-.viz-legend-hop .legend-dot{background:var(--accent);box-shadow:0 0 8px var(--accent)}
-.viz-legend-hop .legend-chip b{color:var(--ink)}
-
 /* ── 歌词层 ──
    屏幕空间 DOM 浮层，不进 WebGL 管线；也刻意不用 backdrop-filter：
    lowFx 降级会全局关掉毛玻璃，歌词块会从半透明突然变成实底。
@@ -350,6 +340,8 @@ ol.playlist{list-style:none;margin:0;padding:0;display:grid;gap:4px}
 .fields .field{margin-top:14px}
 .field label{display:flex;justify-content:space-between;font-size:var(--step-small);color:var(--muted)}
 .field output{color:var(--accent);font-variant-numeric:tabular-nums}
+.field select{width:100%;margin-top:7px;border:1px solid var(--line);border-radius:7px;background:var(--surface-2);color:var(--ink);padding:7px 8px;font-size:var(--step-small)}
+.field select:disabled{opacity:.45}
 .field-hint{margin:6px 0 0;font-size:var(--step-small);color:var(--muted);line-height:1.45}
 /* 可视化模式：互斥选择用分段控件，不用开关样式（开关语义读起来像可以同时打开） */
 .viz-modes{display:flex;gap:8px;margin-top:8px}
@@ -531,16 +523,26 @@ input[type=file]{display:none}
 :root[data-fullscreen="true"] .topbar,:root[data-fullscreen="true"] .dock,
 :root[data-fullscreen="true"] .now-card,:root[data-fullscreen="true"] .viz-legend,
 :root[data-fullscreen="true"] .lyric{transition:opacity 400ms ease}
-/* 沉浸态自绘指针（默认关闭，设置里可开）：系统硬件光标平面在整屏窗口上
+/* 沉浸态自绘指针（默认开启，默认外观仍是原来的经典箭头）：系统硬件光标平面在整屏窗口上
    会多画一个指针、并把呈现压到 ~76fps，关掉系统光标后恢复 120fps。 */
 :root[data-fullscreen="true"][data-cursor="drawn"] *{cursor:none!important}
-#cursor{position:fixed;left:0;top:0;z-index:100;width:12px;height:18px;pointer-events:none;
+#cursor{position:fixed;left:0;top:0;z-index:100;width:0;height:0;pointer-events:none;
   opacity:0;transform:translate3d(-100px,-100px,0);will-change:transform;
   transition:opacity 200ms ease}
-#cursor svg{display:block;width:100%;height:100%;overflow:visible;
-  filter:drop-shadow(0 1px 3px rgba(0,0,0,.5))}
+#cursor > *{position:absolute;display:block;opacity:0;pointer-events:none}
+#cursor .cursor-arrow{left:0;top:0;width:12px;height:18px;overflow:visible;filter:drop-shadow(0 1px 3px rgba(0,0,0,.5))}
+#cursor .cursor-star{left:-14px;top:-14px;width:28px;height:28px;overflow:visible;color:var(--accent);
+  color:color-mix(in srgb,var(--accent) 62%,#fff);
+  filter:drop-shadow(0 1px 2px rgba(0,0,0,.7)) drop-shadow(0 0 4px color-mix(in srgb,var(--accent) 72%,transparent))}
+#cursor .cursor-glow{left:-10px;top:-10px;width:20px;height:20px;border-radius:50%;
+  border:1.5px solid var(--accent);border-color:color-mix(in srgb,var(--accent) 72%,#fff);
+  background:radial-gradient(circle,color-mix(in srgb,var(--accent) 34%,transparent) 0 18%,transparent 24% 58%,color-mix(in srgb,var(--accent) 18%,transparent) 64% 100%);
+  box-shadow:0 0 5px color-mix(in srgb,var(--accent) 82%,transparent),0 0 11px color-mix(in srgb,var(--accent) 42%,transparent),0 1px 2px rgba(0,0,0,.55)}
 :root[data-fullscreen="true"][data-cursor="drawn"] #cursor{opacity:1}
 :root[data-fullscreen="true"][data-cursor="drawn"][data-idle="true"] #cursor{opacity:0}
+:root[data-fullscreen="true"][data-cursor="drawn"][data-cursor-style="arrow"] #cursor .cursor-arrow,
+:root[data-fullscreen="true"][data-cursor="drawn"][data-cursor-style="star"] #cursor .cursor-star,
+:root[data-fullscreen="true"][data-cursor="drawn"][data-cursor-style="glow"] #cursor .cursor-glow{opacity:1}
 
 /* ── 浮层按舞台自身宽度避让：中栏被压窄时不再互相压盖 ── */
 @container stage (max-width:560px){

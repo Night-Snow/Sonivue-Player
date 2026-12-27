@@ -7,11 +7,22 @@
  * 模块本身也能正常加载，且 isTauri() 为 false 时下面这些函数根本不会被调用。
  */
 
+import type { AudioSource } from './metadata';
+
 /** Rust 命令 scan_music_dir 返回的单条记录（path 为文件绝对路径） */
 export interface NativeEntry {
   name: string;
   path: string;
   size: number;
+  modifiedMs: number;
+}
+
+function normalizedEntries(entries: NativeEntry[]): NativeEntry[] {
+  return entries.filter((e) => e
+    && typeof e.name === 'string'
+    && typeof e.path === 'string'
+    && typeof e.size === 'number')
+    .map((e) => ({ ...e, modifiedMs: typeof e.modifiedMs === 'number' ? e.modifiedMs : 0 }));
 }
 
 /** core 模块在本文件里实际用到的最小表面，避免依赖未安装时的类型包 */
@@ -60,10 +71,7 @@ export async function scanMusicDir(path: string): Promise<NativeEntry[]> {
   try {
     const entries = await core.invoke<NativeEntry[]>('scan_music_dir', { path });
     if (!Array.isArray(entries)) return [];
-    return entries.filter((e) => e
-      && typeof e.name === 'string'
-      && typeof e.path === 'string'
-      && typeof e.size === 'number');
+    return normalizedEntries(entries);
   } catch (e) {
     console.warn('[native] 扫描目录失败：' + path, e);
     return [];
@@ -77,10 +85,7 @@ export async function scanAudioPaths(paths: string[]): Promise<NativeEntry[]> {
   try {
     const entries = await core.invoke<NativeEntry[]>('scan_audio_paths', { paths });
     if (!Array.isArray(entries)) return [];
-    return entries.filter((e) => e
-      && typeof e.name === 'string'
-      && typeof e.path === 'string'
-      && typeof e.size === 'number');
+    return normalizedEntries(entries);
   } catch (e) {
     console.warn('[native] 读取拖放路径失败', e);
     return [];
@@ -95,6 +100,50 @@ const MIME_BY_EXT: Record<string, string> = {
 function mimeOf(name: string): string {
   const ext = name.split('.').pop()?.toLowerCase() || '';
   return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+const NATIVE_RANGE_CHUNK = 512 * 1024;
+
+/**
+ * 桌面标签解析的随机读取源。每次只请求 asset 协议允许的小段 Range，绝不退回整文件 fetch。
+ * 扫描命令已在当前进程放行所选目录，因此不需要持久化的 asset scope。
+ */
+export async function nativeAudioSource(entry: NativeEntry): Promise<AudioSource | null> {
+  const core = await coreApi();
+  if (!core || entry.size <= 0) return null;
+  const url = core.convertFileSrc(entry.path);
+  return {
+    name: entry.name,
+    size: entry.size,
+    async read(offset: number, length: number): Promise<ArrayBuffer> {
+      const start = Math.max(0, Math.floor(offset));
+      const end = Math.min(entry.size, start + Math.max(0, Math.floor(length)));
+      if (end <= start) return new ArrayBuffer(0);
+      const out = new Uint8Array(end - start);
+      for (let pos = start; pos < end; pos += NATIVE_RANGE_CHUNK) {
+        const chunkEnd = Math.min(end, pos + NATIVE_RANGE_CHUNK) - 1;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 30000);
+        try {
+          const res = await fetch(url, {
+            headers: { Range: `bytes=${pos}-${chunkEnd}` },
+            signal: ctrl.signal,
+          });
+          if (res.status !== 206) throw new Error('范围读取被拒绝：HTTP ' + res.status);
+          const range = res.headers.get('content-range') || '';
+          if (!range.startsWith(`bytes ${pos}-${chunkEnd}/${entry.size}`)) {
+            throw new Error('范围响应不匹配：' + range);
+          }
+          const raw = await res.arrayBuffer();
+          if (raw.byteLength !== chunkEnd - pos + 1) throw new Error('范围响应长度不匹配');
+          out.set(new Uint8Array(raw), pos - start);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      return out.buffer;
+    },
+  };
 }
 
 /**

@@ -1,8 +1,8 @@
 import { AudioEngine } from '../audio/AudioEngine';
-import { analyzeAudio, peekBeats, sampleTimeline, type Timeline } from '../audio/timeline';
+import { analyzeAudio, sampleTimeline, type Timeline } from '../audio/timeline';
 import { emptyParams, type MusicParams } from '../engine/types';
-import { readTrackMetadata, releaseCover } from './metadata';
-import { isTauri, fileFromNative, mediaUrl } from './native';
+import { fileAudioSource, readTrackMetadata, releaseCover, type AudioSource } from './metadata';
+import { isTauri, fileFromNative, mediaUrl, nativeAudioSource } from './native';
 import type { RepeatMode, ScannedFile, SortKey, Track } from './types';
 
 export interface PlayerHooks {
@@ -21,8 +21,12 @@ const MAX_ANALYZE_SECONDS = 15 * 60;
 /** 只保留最近若干首的分析结果，长曲库也不会把内存吃满 */
 const TIMELINE_CACHE = 12;
 
-/** 去重键：Windows 路径大小写不敏感，统一按小写比较 */
-function trackKey(path: string, size: number): string { return path.toLowerCase() + '|' + size; }
+export interface AddResult {
+  added: number;
+  updated: number;
+  /** 本次新增或变化的曲目；主进程只把这些记录增量写入 IndexedDB */
+  changed: Track[];
+}
 
 /** 播放列表状态 + 播放控制 + 系统媒体键，UI 层只调这里的方法并渲染回调 */
 export class Player {
@@ -47,11 +51,11 @@ export class Player {
   private timelineFailed = new Set<string>();
   /** 切歌时自增，让上一首还在跑的分析立刻停下 */
   private analyzeToken = 0;
+  /** 恢复曲目从本地 HTTP 流读取整首字节时使用；切歌/清空立刻中止下载 */
+  private analysisFetch: AbortController | null = null;
   /** 分析期间被拦下的播放请求：时间线就绪后自动开始，不用用户再点一次 */
   private playAfterAnalysis = false;
   private paramsOut: MusicParams = emptyParams();
-  /** 前瞻拍点复用数组：每帧重写，避免给渲染循环制造垃圾 */
-  private futureBeats: number[] = [];
   private idleParams: MusicParams = { ...emptyParams(), loudness: 0.45 };
 
   constructor(el: HTMLAudioElement, audio: AudioEngine, hooks: PlayerHooks) {
@@ -99,7 +103,7 @@ export class Player {
     el.addEventListener('progress', () => { if (this.el === el) this.hooks.onTime(); });
     el.addEventListener('error', () => {
       if (this.el !== el || !this.currentId) return;
-      this.hooks.onStatus('无法解码「' + (this.current?.title || '') + '」，试试 mp3 / wav / flac / m4a / ogg', 'err');
+      this.hooks.onStatus('无法播放「' + (this.current?.title || '') + '」，请确认歌曲文件没有损坏', 'err');
     });
   }
 
@@ -149,63 +153,128 @@ export class Player {
   }
 
   /* ── 曲库 ── */
-  async add(files: ScannedFile[], onProgress?: (done: number, total: number) => void): Promise<number> {
-    const known = new Set(this.tracks.map((t) => trackKey(t.path, t.size)));
-    const fresh = files.filter((f) => !known.has(trackKey(f.path, f.file.size)) && !known.has(trackKey(f.file.name, f.file.size)));
-    if (!fresh.length) { this.hooks.onStatus('这些音频已经在曲库里了'); return 0; }
+  async add(files: ScannedFile[], onProgress?: (done: number, total: number) => void): Promise<AddResult> {
+    type Work = { source: ScannedFile; existing: Track | null };
+    const byPath = new Map(this.tracks.map((t) => [t.path.toLowerCase(), t]));
+    const work: Work[] = [];
+    const changed: Track[] = [];
+    const queued = new Set<string>();
+
+    // 去重必须在读取任何标签字节之前完成；大小/修改时间变化才重新解析原记录。
+    for (const source of files) {
+      const pathKey = source.path.toLowerCase();
+      if (queued.has(pathKey)) continue;
+      queued.add(pathKey);
+      const size = source.file?.size ?? source.size;
+      const existing = byPath.get(pathKey) || null;
+      if (existing) {
+        const sameSize = existing.size === size;
+        const nextMtime = source.modifiedMs || 0;
+        const sameMtime = !nextMtime || !existing.modifiedMs || existing.modifiedMs === nextMtime;
+        if (sameSize && sameMtime) {
+          if (!existing.modifiedMs && nextMtime) {
+            existing.modifiedMs = nextMtime;
+            changed.push(existing);
+          }
+          continue;
+        }
+      }
+      work.push({ source, existing });
+    }
+
+    if (!work.length) {
+      this.hooks.onStatus(changed.length ? '已更新歌曲文件信息' : '这些歌曲已经在歌单里了');
+      if (changed.length) this.hooks.onChange();
+      return { added: 0, updated: 0, changed };
+    }
 
     let done = 0;
     let added = 0;
-    for (let i = 0; i < fresh.length; i += META_CONCURRENCY) {
-      const batch = fresh.slice(i, i + META_CONCURRENCY);
-      const built = await Promise.all(batch.map(async (s) => {
+    let updated = 0;
+    for (let i = 0; i < work.length; i += META_CONCURRENCY) {
+      const batch = work.slice(i, i + META_CONCURRENCY);
+      const built = await Promise.all(batch.map(async (item) => {
         let m: Awaited<ReturnType<typeof readTrackMetadata>> | null = null;
-        try { m = await readTrackMetadata(s.file); } catch { /* 单个文件解析失败不阻断 */ }
-        return this.makeTrack(s, m);
+        try {
+          const source = await this.metadataSource(item.source);
+          if (source) m = await readTrackMetadata(source);
+        } catch (e) {
+          console.warn('[player] 读取歌曲信息失败：' + item.source.name, e);
+        }
+        return { ...item, m };
       }));
-      for (const t of built) {
-        if (known.has(trackKey(t.path, t.size))) continue;
-        known.add(trackKey(t.path, t.size));
-        this.tracks.push(t);
-        added++;
+      for (const item of built) {
+        const size = item.source.file?.size ?? item.source.size;
+        if (item.existing) {
+          if (!item.m) {
+            // 文件信息变化但标签暂时读失败时，保留旧元数据，只更新可确认的文件属性。
+            item.existing.size = size;
+            item.existing.modifiedMs = item.source.modifiedMs || item.existing.modifiedMs;
+            item.existing.file = item.source.file ?? item.existing.file;
+          } else {
+            const oldCover = item.existing.cover;
+            Object.assign(item.existing, this.makeTrack(item.source, item.m, item.existing));
+            releaseCover(oldCover);
+          }
+          updated++;
+          changed.push(item.existing);
+        } else if (item.m) {
+          const t = this.makeTrack(item.source, item.m);
+          this.tracks.push(t);
+          byPath.set(t.path.toLowerCase(), t);
+          added++;
+          changed.push(t);
+        }
       }
       done += batch.length;
-      if (onProgress) onProgress(done, fresh.length);
-      // 长曲库边扫边显示，不憋到最后
+      if (onProgress) onProgress(done, work.length);
       if ((done / META_CONCURRENCY) % 3 === 0) this.hooks.onChange();
     }
     this.reshuffle();
     this.hooks.onChange();
-    if (!this.currentId && this.tracks.length) await this.load(this.tracks[0].id, false);
-    return added;
+    if (added && !this.currentId && this.tracks.length) await this.load(this.tracks[0].id, false);
+    return { added, updated, changed };
   }
 
-  private async makeTrack(s: ScannedFile, m: Awaited<ReturnType<typeof readTrackMetadata>> | null): Promise<Track> {
-    // 封面 URL 是 blob:，再取回 Blob 供 IndexedDB 持久化
-    let coverBlob: Blob | null = null;
-    if (m && m.cover) {
-      try { coverBlob = await fetch(m.cover).then((r) => r.blob()); } catch { /* 无封面也能播放 */ }
+  private async metadataSource(s: ScannedFile): Promise<AudioSource | null> {
+    if (s.file) return fileAudioSource(s.file);
+    if (s.srcPath && isTauri()) {
+      return nativeAudioSource({ name: s.name, path: s.srcPath, size: s.size, modifiedMs: s.modifiedMs });
     }
+    return null;
+  }
+
+  private makeTrack(
+    s: ScannedFile,
+    m: Awaited<ReturnType<typeof readTrackMetadata>> | null,
+    base?: Track,
+  ): Track {
+    const coverBlob = m?.coverBlob || null;
+    const cover = coverBlob ? URL.createObjectURL(coverBlob) : null;
+    const fileName = s.file?.name ?? s.name;
+    const stem = fileName.replace(/\.[^.]+$/, '');
+    const size = s.file?.size ?? s.size;
     return {
-      id: crypto.randomUUID(),
-      name: s.file.name.replace(/\.[^.]+$/, ''),
+      id: base?.id ?? crypto.randomUUID(),
+      name: stem,
       path: s.path,
-      size: s.file.size,
-      addedAt: Date.now(),
-      title: (m && m.title) || s.file.name.replace(/\.[^.]+$/, ''),
+      size,
+      modifiedMs: s.modifiedMs || base?.modifiedMs || 0,
+      addedAt: base?.addedAt ?? Date.now(),
+      title: (m && m.title) || stem,
       artist: m?.artist || '', album: m?.album || '', year: m?.year || '',
       genre: m?.genre || '', trackNo: m?.trackNo || '',
       duration: m?.duration || 0,
       sampleRate: m?.sampleRate || 0, channels: m?.channels || 0,
-      format: m?.format || (s.file.name.split('.').pop() || '').toUpperCase(),
+      format: m?.format || (fileName.split('.').pop() || '').toUpperCase(),
       coverMime: m?.coverMime || '',
       lyricsText: m?.lyrics || '',
       coverBlob,
-      handle: s.handle,
-      srcPath: s.srcPath ?? null,
-      file: s.file,
-      cover: m?.cover || null,
-      url: null,
+      handle: s.handle ?? base?.handle ?? null,
+      srcPath: s.srcPath ?? base?.srcPath ?? null,
+      file: s.file ?? base?.file ?? null,
+      cover,
+      url: base?.url ?? null,
     };
   }
 
@@ -220,6 +289,8 @@ export class Player {
     this.timelines.delete(id);
     this.timelineFailed.delete(id);
     if (this.currentId === id) {
+      this.cancelAnalysisFetch();
+      this.analyzeToken++;
       this.currentId = null;
       this.el.removeAttribute('src');
       this.el.load();
@@ -238,6 +309,7 @@ export class Player {
     this.tracks.length = 0;
     this.currentId = null;
     this.bag = [];
+    this.cancelAnalysisFetch();
     this.analyzeToken++;
     this.playAfterAnalysis = false;
     this.timelines.clear();
@@ -265,26 +337,31 @@ export class Player {
     if (!t) return;
     const token = ++this.loadToken;
     // 切歌就让上一首还在跑的分析立刻停下，别白烧 CPU
+    this.cancelAnalysisFetch();
     this.analyzeToken++;
     let src: string | null = null;
     if (t.srcPath && isTauri()) {
-      // 桌面外壳：File 只用于元数据与离线分析；播放地址由 Rust 侧的本地流服务给。
-      // 扫描当次已带 File，只有刷新恢复出来的曲目才会真正读盘，一次只驻留一首。
-      if (!t.file) {
-        const name = t.format ? t.name + '.' + t.format.toLowerCase() : t.name;
-        const file = await fileFromNative({ name, path: t.srcPath, size: t.size });
-        if (!file) { this.hooks.onStatus('无法读取本地文件，请重新扫描文件夹', 'err'); return; }
-        t.file = file;
-      }
+      // 桌面外壳：扫描目录的 asset 授权只在本次运行有效，不能作为恢复后播放的前置条件。
+      // 本地 HTTP 流直接按恢复的绝对路径登记曲目，不依赖 asset scope，也不需要先读完整首歌。
+      src = await mediaUrl(t.srcPath);
       if (token !== this.loadToken) return;
-      // 桌面外壳：播放走进程内 127.0.0.1 HTTP 流（见 native.mediaUrl 的说明），
-      // 按需读盘、支持 Range；blob 只作兜底，代价是整首歌驻留内存。
-      src = (await mediaUrl(t.srcPath)) || URL.createObjectURL(t.file);
+      if (!src) {
+        // 只有本地流不可用时才回退到 asset 整文件读取；blob 的代价是整首歌驻留内存。
+        let file = t.file;
+        if (!file) {
+          const name = t.format ? t.name + '.' + t.format.toLowerCase() : t.name;
+          file = await fileFromNative({ name, path: t.srcPath, size: t.size, modifiedMs: t.modifiedMs || 0 });
+          if (token !== this.loadToken) return;
+          if (!file) { this.hooks.onStatus('无法读取这首歌，请重新添加它所在的文件夹', 'err'); return; }
+          t.file = file;
+        }
+        src = URL.createObjectURL(file);
+      }
     } else {
       let file = t.file;
       if (!file && t.handle) {
         try { file = await t.handle.getFile(); t.file = file; } catch {
-          this.hooks.onStatus('目录权限已失效，请重新扫描文件夹', 'err'); return;
+          this.hooks.onStatus('无法再次读取这个文件夹，请重新添加', 'err'); return;
         }
       }
       if (!file) return;
@@ -312,7 +389,7 @@ export class Player {
     this.hooks.onTime();
     this.updateMediaMetadata(t);
     if (autoplay) this.play();
-    else this.hooks.onStatus(this.analyzing ? '正在分析「' + t.title + '」' : '已载入，点播放键开始');
+    else this.hooks.onStatus(this.analyzing ? '正在准备「' + t.title + '」' : '已准备好，点播放键开始');
   }
 
   /** 延迟回收旧 blob：新源开始出数据（或 4 秒兜底）后再 revoke，避免换歌瞬间断流 */
@@ -330,6 +407,11 @@ export class Player {
   }
 
   /* ── 离线特征时间线 ── */
+  private cancelAnalysisFetch(): void {
+    this.analysisFetch?.abort();
+    this.analysisFetch = null;
+  }
+
   /** 触发整首歌的离线分析；同一首只跑一次，切回已分析过的歌立刻可用 */
   private beginAnalysis(t: Track): void {
     if (this.timelines.has(t.id) || this.timelineFailed.has(t.id)) return;
@@ -337,7 +419,13 @@ export class Player {
     // 否则「同一切歌代号内重复调用」之外的场景会永远拿不到特征。
     if (this.timelinePending.get(t.id) === this.analyzeToken) return;
     const file = t.file;
-    if (!file) return;
+    const streamUrl = !file && t.srcPath && isTauri() && t.url && /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url)
+      ? t.url : null;
+    if (!file && !streamUrl) {
+      this.timelineFailed.add(t.id);
+      this.useRealtime();
+      return;
+    }
     if (t.duration > MAX_ANALYZE_SECONDS) {
       this.timelineFailed.add(t.id);
       this.useRealtime();
@@ -345,15 +433,28 @@ export class Player {
     }
     const token = this.analyzeToken;
     const isCurrent = (): boolean => this.currentId === t.id;
+    const controller = streamUrl ? new AbortController() : null;
+    if (controller) this.analysisFetch = controller;
     this.timelinePending.set(t.id, token);
     void (async () => {
       try {
-        const buf = await file.arrayBuffer();
+        let buf: ArrayBuffer;
+        if (file) {
+          buf = await file.arrayBuffer();
+        } else {
+          // 恢复曲目没有扫描期留下的 File。本地流已由 media_url 授权，按需读一份完整压缩字节，
+          // decodeAudioData 会接管它；分析结束或切歌中止后不把 File/ArrayBuffer 留在 Track 上。
+          // 不传 cache 等自定义请求选项：服务端响应已带 Cache-Control: no-store，
+          // 保持简单 GET 可避免 Chromium 额外预检，而媒体服务只实现 GET/HEAD。
+          const res = await fetch(streamUrl!, { signal: controller!.signal });
+          if (!res.ok) throw new Error('analysis source HTTP ' + res.status);
+          buf = await res.arrayBuffer();
+        }
         if (token !== this.analyzeToken) return;
         const tl = await analyzeAudio(buf, {
           canceled: () => token !== this.analyzeToken,
           onProgress: token === this.analyzeToken && isCurrent()
-            ? (r) => this.hooks.onStatus('正在分析「' + t.title + '」 ' + Math.round(r * 100) + '%')
+            ? (r) => this.hooks.onStatus('正在准备「' + t.title + '」 ' + Math.round(r * 100) + '%')
             : undefined,
         });
         if (token !== this.analyzeToken) return;
@@ -364,14 +465,16 @@ export class Player {
         }
         this.rememberTimeline(t.id, tl);
         if (isCurrent() && !this.playAfterAnalysis) {
-          this.hooks.onStatus(this.paused ? '已载入，点播放键开始' : '播放中 · ' + t.title);
+          this.hooks.onStatus(this.paused ? '已准备好，点播放键开始' : '播放中 · ' + t.title);
         }
-      } catch {
+      } catch (e) {
         if (token === this.analyzeToken) {
+          console.warn('[player] 离线分析失败，已退回实时分析：' + t.title, e);
           this.timelineFailed.add(t.id);
           if (isCurrent()) this.useRealtime();
         }
       } finally {
+        if (controller && this.analysisFetch === controller) this.analysisFetch = null;
         if (this.timelinePending.get(t.id) === token) this.timelinePending.delete(t.id);
         this.hooks.onChange();
         this.releaseDeferredPlay();
@@ -424,13 +527,9 @@ export class Player {
       p.time = renderTime;
       p.dt = dt;
     }
-    // 这三项让视觉侧能把起跳倒排到拍点上：播放位置、是否在播、未来 2 秒的拍点
+    // 视觉侧需要知道播放位置与是否正在播放；音频特征仍由上面的三路采样提供。
     p.songTime = this.currentTime;
     p.playing = !this.el.paused && !this.el.ended;
-    const beats = this.futureBeats;
-    if (tl) peekBeats(tl, p.songTime, 2.2, beats);
-    else beats.length = 0;
-    p.futureBeats = beats;
     return p;
   }
 
@@ -440,7 +539,7 @@ export class Player {
     this.el.pause();
   }
   togglePlay(force?: boolean): void {
-    if (!this.currentId) { this.hooks.onStatus('曲库还是空的，先扫描一个音乐文件夹'); return; }
+    if (!this.currentId) { this.hooks.onStatus('歌单里还没有歌曲，先添加一些音乐'); return; }
     // 正常播放不建 Web Audio 分析链：<audio> 完全由原生解码器驱动，
     // 换歌 / 多文件并发时不会再有二次解码抢资源导致的卡顿与变速。
     this.audio.resume();
@@ -448,7 +547,7 @@ export class Player {
       if (this.analyzing) {
         // 分析期间不放声音，等时间线就绪后自动接上（用户点了播放也不丢）
         this.playAfterAnalysis = true;
-        this.hooks.onStatus('正在分析「' + (this.current?.title || '') + '」，完成后自动播放');
+        this.hooks.onStatus('正在准备「' + (this.current?.title || '') + '」，完成后会自动播放');
         return;
       }
       this.playAfterAnalysis = false;

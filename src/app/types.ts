@@ -6,6 +6,8 @@ export interface Track {
   name: string;          // 去扩展名的文件名
   path: string;          // 目录内相对路径，用于去重与展示
   size: number;
+  /** 文件修改时间（Unix ms）；旧曲库记录恢复后为 0，下次扫描补写 */
+  modifiedMs: number;
   addedAt: number;
   title: string;
   artist: string;
@@ -34,7 +36,11 @@ export interface Track {
 
 /** 扫描器输出的统一形态 */
 export interface ScannedFile {
-  file: File;
+  /** 浏览器来源可直接持有 File；桌面来源为 null，由 Range 随机读取标签 */
+  file: File | null;
+  name: string;
+  size: number;
+  modifiedMs: number;
   path: string;
   handle: FileSystemFileHandle | null;
   /** Tauri 下为文件绝对路径；浏览器来源一律 null */
@@ -43,12 +49,13 @@ export interface ScannedFile {
 
 export type SortKey = 'default' | 'title' | 'artist' | 'duration';
 export type RepeatMode = 'all' | 'one' | 'off';
+export type CursorStyle = 'arrow' | 'star' | 'glow';
 
 export interface AppOptions {
   inspector: boolean;
   now: boolean;
   legend: boolean;
-  /** 可视化模式：trails = 四频段轨迹（默认），hop = 浮空柱跳跃，piano = 虚拟钢琴 */
+  /** 可视化模式：trails = 四频段轨迹（默认），piano = 虚拟钢琴 */
   visualMode: VisualModeId;
   /** 歌词层（屏幕空间 DOM，不参与 WebGL 管线） */
   lyrics: boolean;
@@ -59,14 +66,16 @@ export interface AppOptions {
   /** 钢琴模式视野远近：0 = 约 4 个八度特写，1 = 完整 88 键 */
   pianoZoom: number;
   palette: boolean;
-  /** 全屏时用页面自绘指针替代系统光标（默认关闭） */
+  /** 全屏时用页面自绘指针替代系统光标（默认开启） */
   cursor: boolean;
+  /** 自绘指针外观：经典箭头（默认）、四角星、柔光圆圈 */
+  cursorStyle: CursorStyle;
   /** 关闭窗口时隐藏到系统托盘（默认关闭，即关闭窗口直接退出） */
   closeToTray: boolean;
 }
 
 export const DEFAULT_OPTIONS: AppOptions = {
-  inspector: true, now: true, legend: true, lyrics: true, palette: true, cursor: false,
+  inspector: true, now: true, legend: true, lyrics: true, palette: true, cursor: true, cursorStyle: 'arrow',
   closeToTray: false,
   visualMode: 'trails',
   lyricOffset: 0, lyricScale: 1,

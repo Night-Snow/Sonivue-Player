@@ -8,9 +8,9 @@ import {
 import { Player } from './Player';
 import { isTauri, setCloseToTray } from './native';
 import { scanDirectory, scanDropped, scanDroppedNative, fromFileList } from './scanner';
-import { saveLibrary, loadLibrary, clearLibrary } from './store';
+import { saveLibrary, saveLibraryIncremental, loadLibrary, clearLibrary } from './store';
 import { applyTheme, loadThemeState, presetById, saveThemeState } from './theme';
-import { DEFAULT_OPTIONS, THEME_PRESETS, type ScannedFile, type Track, type VisualModeId } from './types';
+import { DEFAULT_OPTIONS, THEME_PRESETS, type CursorStyle, type ScannedFile, type Track, type VisualModeId } from './types';
 import { loadLyrics, lyricIndexAt, type LyricTimeline } from './lyrics';
 import { AppShell, type ViewId } from './shell';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -36,16 +36,11 @@ const audio = new AudioEngine(audioEl);
 let visual: VisualEngine | null = null;
 try {
   visual = new VisualEngine($('gl') as HTMLCanvasElement);
-  $('chipGL').innerHTML = 'WebGL <strong>运行中</strong>';
-  $('chipGL').dataset.on = 'true';
 } catch (err) {
-  // 拿不到 WebGL 上下文（驱动异常 / 远程桌面软件渲染）：只关可视化，播放器照常用
-  $('chipGL').innerHTML = 'WebGL <strong>不可用</strong>';
-  $('chipGL').dataset.on = 'false';
-  // 窄屏断点会隐藏 chipGL / chipQ，只留 chipFps；这里给出明确降级提示，别让状态永远停在「—」
-  $('chipFps').innerHTML = '可视化 <strong>关闭</strong>';
+  // 拿不到 WebGL 上下文（驱动异常 / 远程桌面软件渲染）：只关画面效果，播放器照常用
+  $('chipFps').innerHTML = 'FPS <strong>—</strong>';
   $('chipQ').innerHTML = '画质 <strong>—</strong>';
-  statusEl.textContent = 'WebGL 不可用，已降级为纯播放界面（音乐播放不受影响）';
+  statusEl.textContent = '画面效果暂时不可用，音乐仍可正常播放';
   statusEl.dataset.state = 'err';
   console.warn('[main] WebGL 初始化失败，已关闭可视化', err);
 }
@@ -221,8 +216,8 @@ function renderList(): void {
     const rm = document.createElement('button');
     rm.type = 'button';
     rm.className = 'item-remove';
-    rm.setAttribute('aria-label', '从曲库移除 ' + t.title);
-    rm.title = '从曲库移除';
+    rm.setAttribute('aria-label', '从歌单移除 ' + t.title);
+    rm.title = '从歌单移除';
     rm.innerHTML = '<svg aria-hidden="true"><use href="#ph-x"/></svg>';
     rm.addEventListener('click', (e) => { e.stopPropagation(); player.remove(t.id); void persist(); });
     li.append(btn, rm);
@@ -251,8 +246,6 @@ function renderNow(t: Track | null): void {
     ['时长', t.duration ? fmtTime(t.duration) : '—'],
     ['大小', fmtSize(t.size)],
   ];
-  if (t.sampleRate) rows.push(['采样率', (t.sampleRate / 1000).toFixed(1) + ' kHz']);
-  if (t.channels) rows.push(['声道', t.channels === 1 ? '单声道' : t.channels + ' 声道']);
   if (t.trackNo) rows.push(['曲目', t.trackNo]);
   if (t.genre) rows.push(['流派', t.genre]);
   const dl = $('nowMeta');
@@ -408,8 +401,8 @@ function renderTransport(): void {
   const busy = player.analyzing;
   const playBtn = $('play') as HTMLButtonElement;
   playBtn.disabled = busy;
-  playBtn.title = busy ? '正在分析，完成后自动播放' : '';
-  $('play').setAttribute('aria-label', busy ? '正在分析' : playing ? '暂停' : '播放');
+  playBtn.title = busy ? '正在准备播放，完成后会自动开始' : '';
+  $('play').setAttribute('aria-label', busy ? '正在准备播放' : playing ? '暂停' : '播放');
 
   const sh = $('shuffle');
   sh.setAttribute('aria-pressed', String(player.shuffle));
@@ -432,31 +425,46 @@ let dirName = '';
 let dirPath: string | null = null;
 async function persist(): Promise<void> {
   try { await saveLibrary(player.tracks, { handle: dirHandle, name: dirName, path: dirPath }); }
-  catch { setStatus('曲库保存失败（浏览器存储可能不可用）', 'err'); }
+  catch { setStatus('没能保存歌单，请稍后重试', 'err'); }
+}
+async function persistChanges(tracks: Track[]): Promise<boolean> {
+  try {
+    await saveLibraryIncremental(tracks, { handle: dirHandle, name: dirName, path: dirPath });
+    return true;
+  } catch {
+    setStatus('没能保存歌单，请稍后重试', 'err');
+    return false;
+  }
 }
 async function handleScan(): Promise<void> {
   try {
-    setStatus('正在扫描本地音乐…');
-    const res = await scanDirectory(dirInput, (n) => setStatus('已找到 ' + n + ' 首…'));
-    if (!res) { setStatus('已取消扫描'); return; }
+    setStatus('正在查找音乐…');
+    const res = await scanDirectory(dirInput, (n) => setStatus('已发现 ' + n + ' 首歌曲，准备读取信息…'));
+    if (!res) { setStatus('已取消添加'); return; }
     dirHandle = res.dirHandle;
     dirName = res.dirName;
     dirPath = res.dirPath;
-    const n = await player.add(res.files, (done, total) => setStatus('读取歌曲信息 ' + done + '/' + total));
-    await persist();
-    setStatus('已扫描「' + res.dirName + '」，新增 ' + n + ' 首，曲库共 ' + player.tracks.length + ' 首');
+    const result = await player.add(res.files, (done, total) => setStatus('正在读取歌曲信息 ' + done + '/' + total));
+    setStatus('正在保存新增歌曲…');
+    const saved = await persistChanges(result.changed);
+    if (saved) setStatus(result.added || result.updated
+      ? '已从「' + res.dirName + '」新增 ' + result.added + ' 首、更新 ' + result.updated + ' 首，歌单里共有 ' + player.tracks.length + ' 首'
+      : '「' + res.dirName + '」里没有可以添加的新歌曲');
     $('scanStatus').textContent = res.dirName + ' · ' + player.tracks.length + ' 首';
   } catch (e) {
-    setStatus('扫描失败：' + (e instanceof Error ? e.message : String(e)), 'err');
+    console.warn('[main] 添加音乐失败', e);
+    setStatus('添加失败，请确认所选文件夹里有可以播放的歌曲', 'err');
   }
 }
 async function handleAdd(list: FileList | File[]): Promise<void> {
   const files = fromFileList(list);
-  if (!files.length) { setStatus('没有可用的音频文件', 'err'); return; }
-  const n = await player.add(files, (done, total) => setStatus('读取歌曲信息 ' + done + '/' + total));
-  await persist();
-  $('scanStatus').textContent = (dirName || '本地曲库') + ' · ' + player.tracks.length + ' 首';
-  setStatus('已加入 ' + n + ' 首，曲库共 ' + player.tracks.length + ' 首');
+  if (!files.length) { setStatus('没有找到可以播放的歌曲', 'err'); return; }
+  const result = await player.add(files, (done, total) => setStatus('正在读取歌曲信息 ' + done + '/' + total));
+  await persistChanges(result.changed);
+  $('scanStatus').textContent = (dirName || '本地音乐') + ' · ' + player.tracks.length + ' 首';
+  setStatus(result.added || result.updated
+    ? '已添加 ' + result.added + ' 首、更新 ' + result.updated + ' 首歌曲，歌单里共有 ' + player.tracks.length + ' 首'
+    : '这些歌曲已经在歌单里了');
 }
 
 /* ── 控件 ── */
@@ -468,7 +476,10 @@ fileInput.addEventListener('change', () => {
   if (fileInput.files && fileInput.files.length) void handleAdd(fileInput.files);
   fileInput.value = '';
 });
-$('btnRestore').addEventListener('click', async () => {
+let restoring = false;
+async function restoreLibrary(auto = false): Promise<void> {
+  if (restoring) return;
+  restoring = true;
   try {
     setStatus('正在恢复上次曲库…');
     const saved = await loadLibrary();
@@ -476,16 +487,27 @@ $('btnRestore').addEventListener('click', async () => {
     dirName = saved.dir.name;
     dirPath = saved.dir.path ?? null;
     player.replaceAll(saved.tracks);
-    $('scanStatus').textContent = (dirName || '本地曲库') + ' · ' + player.tracks.length + ' 首';
-    setStatus(saved.tracks.length ? '已恢复 ' + saved.tracks.length + ' 首' : '上次曲库是空的');
-  } catch (e) { setStatus('恢复失败：' + (e instanceof Error ? e.message : String(e)), 'err'); }
-});
+    $('scanStatus').textContent = (dirName || '本地音乐') + ' · ' + player.tracks.length + ' 首';
+    // 启动自动恢复决定默认首页；手动点「载入之前的歌单」保持当前页面。
+    if (auto) shell.show(saved.tracks.length ? 'library' : 'player');
+    if (saved.tracks.length) setStatus('已恢复 ' + saved.tracks.length + ' 首歌曲');
+    else if (!auto) setStatus('之前的歌单里还没有歌曲');
+    else setStatus('还没有添加歌曲');
+  } catch (e) {
+    console.warn('[main] 载入歌单失败', e);
+    if (auto) shell.show('player');
+    setStatus('恢复上次曲库失败，请稍后重试', 'err');
+  } finally {
+    restoring = false;
+  }
+}
+$('btnRestore').addEventListener('click', () => void restoreLibrary());
 $('btnClear').addEventListener('click', async () => {
   player.clear();
   dirHandle = null; dirName = ''; dirPath = null;
   await clearLibrary();
-  $('scanStatus').textContent = '尚未扫描本地音乐';
-  setStatus('曲库已清空');
+  $('scanStatus').textContent = '还没有添加本地音乐';
+  setStatus('歌单已清空');
 });
 $('search').addEventListener('input', (e) => { player.filter = (e.target as HTMLInputElement).value; renderList(); });
 $('sort').addEventListener('change', (e) => { player.sort = (e.target as HTMLSelectElement).value as typeof player.sort; renderList(); });
@@ -661,12 +683,20 @@ optionInputs.forEach(([id, key]) => {
     applyTheme(themeState, visual);
     // 歌词层被隐藏后行高与偏移都会失效，重新显示时按当前行重新居中
     if (key === 'lyrics' && lyric) requestAnimationFrame(centerLyricLine);
+    if (key === 'cursor') syncSettingsUI();
     // 关窗行为由 Rust 侧拦截，改完立刻同步，避免面板显示与真实行为脱节
     if (key === 'closeToTray') {
       void setCloseToTray(el.checked);
       if (el.checked) setStatus('关闭窗口后将隐藏到系统托盘；退出请用托盘图标右键「退出」');
     }
   });
+});
+
+const cursorStyleSelect = $('cursorStyle') as HTMLSelectElement;
+cursorStyleSelect.addEventListener('change', () => {
+  const value = cursorStyleSelect.value;
+  themeState.options.cursorStyle = (value === 'star' || value === 'glow' ? value : 'arrow') as CursorStyle;
+  applyTheme(themeState, visual);
 });
 
 /**
@@ -695,16 +725,16 @@ document.querySelectorAll<HTMLInputElement>('input[name="visualMode"]').forEach(
   el.addEventListener('change', () => {
     if (!el.checked) return;
     applyVisualMode(el.value as VisualModeId);
-    setStatus('可视化：' + (el.value === 'hop' ? '浮空柱跳跃' : el.value === 'piano' ? '虚拟钢琴' : '四频段轨迹'));
+    setStatus('画面风格：' + (el.value === 'piano' ? '虚拟钢琴' : '流光轨迹'));
   });
 });
-/** 快捷键 V：在三种场景之间循环切换 */
-const VIZ_ORDER: VisualModeId[] = ['trails', 'hop', 'piano'];
-const VIZ_NAMES: Record<VisualModeId, string> = { trails: '四频段轨迹', hop: '浮空柱跳跃', piano: '虚拟钢琴' };
+/** 快捷键 V：在两种画面风格之间循环切换 */
+const VIZ_ORDER: VisualModeId[] = ['trails', 'piano'];
+const VIZ_NAMES: Record<VisualModeId, string> = { trails: '流光轨迹', piano: '虚拟钢琴' };
 function toggleVisualMode(): void {
   const next = VIZ_ORDER[(VIZ_ORDER.indexOf(themeState.options.visualMode) + 1) % VIZ_ORDER.length];
   applyVisualMode(next);
-  setStatus('可视化：' + VIZ_NAMES[next]);
+  setStatus('画面风格：' + VIZ_NAMES[next]);
 }
 /* 歌词时间偏移：正数表示歌词延后出现。只存选项，不触发调色板重算 */
 const lyricOffsetInput = $('lyricOffset') as HTMLInputElement;
@@ -771,6 +801,8 @@ function syncSettingsUI(): void {
   accentColor.value = a;
   $('accentOut').textContent = themeState.accent ? a.toUpperCase() : '跟随预设';
   optionInputs.forEach(([id, key]) => { ($(id) as HTMLInputElement).checked = themeState.options[key]; });
+  cursorStyleSelect.value = themeState.options.cursorStyle;
+  cursorStyleSelect.disabled = !themeState.options.cursor;
   document.querySelectorAll<HTMLInputElement>('input[name="visualMode"]').forEach((el) => {
     el.checked = el.value === themeState.options.visualMode;
   });
@@ -909,7 +941,7 @@ async function toggleFullscreen(): Promise<void> {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
     else await document.documentElement.requestFullscreen();
-  } catch { setStatus('系统拒绝了全屏请求', 'err'); }
+  } catch { setStatus('无法进入全屏，请再试一次', 'err'); }
 }
 $('btnFullscreen').addEventListener('click', () => { void toggleFullscreen(); });
 document.addEventListener('fullscreenchange', () => applyFullscreen(!!document.fullscreenElement));
@@ -972,11 +1004,13 @@ const drop = $('drop');
 function showDrop(on: boolean): void { drop.dataset.show = on ? 'true' : 'false'; }
 
 async function addDropped(files: ScannedFile[]): Promise<void> {
-  if (!files.length) { setStatus('拖入的内容里没有音频文件', 'err'); return; }
-  const n = await player.add(files, (done, total) => setStatus('读取歌曲信息 ' + done + '/' + total));
-  await persist();
-  $('scanStatus').textContent = (dirName || '本地曲库') + ' · ' + player.tracks.length + ' 首';
-  setStatus('已加入 ' + n + ' 首，曲库共 ' + player.tracks.length + ' 首');
+  if (!files.length) { setStatus('拖入的内容里没有可以播放的歌曲', 'err'); return; }
+  const result = await player.add(files, (done, total) => setStatus('正在读取歌曲信息 ' + done + '/' + total));
+  await persistChanges(result.changed);
+  $('scanStatus').textContent = (dirName || '本地音乐') + ' · ' + player.tracks.length + ' 首';
+  setStatus(result.added || result.updated
+    ? '已添加 ' + result.added + ' 首、更新 ' + result.updated + ' 首歌曲，歌单里共有 ' + player.tracks.length + ' 首'
+    : '拖入的歌曲已经在歌单里了');
 }
 
 if (isTauri()) {
@@ -990,7 +1024,7 @@ if (isTauri()) {
         showDrop(false);
         if (!p.paths.length) return;
         void (async () => {
-          setStatus('正在读取拖入的 ' + p.paths.length + ' 项…');
+          setStatus('正在添加拖入的 ' + p.paths.length + ' 个项目…');
           await addDropped(await scanDroppedNative(p.paths));
         })();
       });
@@ -1009,7 +1043,7 @@ if (isTauri()) {
   window.addEventListener('drop', async (e) => {
     e.preventDefault(); dragDepth = 0; showDrop(false);
     if (!e.dataTransfer) return;
-    setStatus('正在读取拖入的文件…');
+    setStatus('正在添加拖入的歌曲…');
     await addDropped(await scanDropped(e.dataTransfer));
   });
 }
@@ -1086,6 +1120,8 @@ renderList();
 renderTransport();
 renderTime();
 requestAnimationFrame(frame);
+// 每次启动默认恢复上次曲库；只恢复列表与元数据，不自动选歌、分析或播放。
+void restoreLibrary(true);
 
 /* 释放 GPU 资源：renderer、后处理链与全部常驻场景。
    SPA 不主动释放只能等浏览器回收；开发期热更新每次替换模块都会新建一套，

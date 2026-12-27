@@ -1,5 +1,5 @@
 import type { ScannedFile } from './types';
-import { isTauri, pickMusicDir, scanMusicDir, scanAudioPaths, fileFromNative, type NativeEntry } from './native';
+import { isTauri, pickMusicDir, scanMusicDir, scanAudioPaths, type NativeEntry } from './native';
 
 /** 与 Rust 侧 AUDIO_EXTENSIONS 保持一致：只收 WebView2 能解码的格式 */
 const AUDIO_EXT = /\.(mp3|wav|flac|m4a|aac|ogg|opus|mp4)$/i;
@@ -11,6 +11,17 @@ export function isAudioName(name: string): boolean {
 }
 export function isAudioFile(f: File): boolean {
   return (f.type && f.type.startsWith('audio/')) || isAudioName(f.name);
+}
+
+function fromBrowserFile(file: File, path: string, handle: FileSystemFileHandle | null): ScannedFile {
+  return { file, name: file.name, size: file.size, modifiedMs: file.lastModified || 0, path, handle, srcPath: null };
+}
+
+function fromNativeEntry(e: NativeEntry): ScannedFile {
+  return {
+    file: null, name: e.name, size: e.size, modifiedMs: e.modifiedMs || 0,
+    path: e.path, handle: null, srcPath: e.path,
+  };
 }
 
 /** 拖放目录项的最小类型（webkitGetAsEntry 返回的对象） */
@@ -43,29 +54,11 @@ async function walkHandle(
     } else if (isAudioName(entry.name)) {
       try {
         const file = await entry.getFile();
-        out.push({ file, path, handle: entry, srcPath: null });
+        out.push(fromBrowserFile(file, path, entry));
         if (onProgress && out.length % 20 === 0) onProgress(out.length);
       } catch { /* 单个文件读失败不影响整次扫描 */ }
     }
   }
-}
-
-/** Rust 侧条目 → ScannedFile：一次只读 4 个，避免整库 FLAC 全量驻留内存 */
-async function readNativeEntries(
-  entries: NativeEntry[], onProgress?: (n: number) => void,
-): Promise<ScannedFile[]> {
-  const files: ScannedFile[] = [];
-  for (let i = 0; i < entries.length; i += 4) {
-    const batch = entries.slice(i, i + 4);
-    const built = await Promise.all(batch.map(async (e): Promise<ScannedFile | null> => {
-      const file = await fileFromNative(e);
-      return file ? { file, path: e.path, handle: null, srcPath: e.path } : null;
-    }));
-    for (const f of built) if (f) files.push(f);
-    if (onProgress) onProgress(files.length);
-  }
-  if (onProgress) onProgress(files.length);
-  return files;
 }
 
 export interface ScanResult {
@@ -89,7 +82,8 @@ export async function scanDirectory(
     const dir = await pickMusicDir();
     if (!dir) return null; // 用户取消选择器
     const entries = (await scanMusicDir(dir)).slice(0, MAX_FILES);
-    const files = await readNativeEntries(entries, onProgress);
+    if (onProgress) onProgress(entries.length);
+    const files = entries.map(fromNativeEntry);
     const parts = dir.split(/[\\/]/).filter(Boolean);
     return { files: sortFiles(files), dirHandle: null, dirName: parts[parts.length - 1] || '本地文件夹', dirPath: dir };
   }
@@ -124,12 +118,9 @@ export async function scanDirectory(
       done = true;
       cleanup();
       const list = Array.from(fallbackInput.files || []);
-      const files: ScannedFile[] = list.filter((f) => isAudioFile(f)).map((f) => ({
-        file: f,
-        path: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
-        handle: null,
-        srcPath: null,
-      })).slice(0, MAX_FILES);
+      const files: ScannedFile[] = list.filter((f) => isAudioFile(f)).map((f) =>
+        fromBrowserFile(f, (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name, null)
+      ).slice(0, MAX_FILES);
       fallbackInput.value = '';
       resolve({ files: sortFiles(files), dirHandle: null, dirName: list[0]
         ? ((list[0] as File & { webkitRelativePath?: string }).webkitRelativePath || '').split('/')[0] || '本地文件夹'
@@ -154,7 +145,7 @@ export async function scanDropped(dt: DataTransfer): Promise<ScannedFile[]> {
   if (entries.length) {
     const readFile = (e: DragEntry, path: string): Promise<void> => new Promise((resolve) => {
       e.file((f) => {
-        if (isAudioFile(f) && out.length < MAX_FILES) out.push({ file: f, path, handle: null, srcPath: null });
+        if (isAudioFile(f) && out.length < MAX_FILES) out.push(fromBrowserFile(f, path, null));
         resolve();
       }, () => resolve());
     });
@@ -187,7 +178,7 @@ export async function scanDropped(dt: DataTransfer): Promise<ScannedFile[]> {
     }
   } else if (dt.files.length) {
     for (const f of Array.from(dt.files)) {
-      if (isAudioFile(f)) out.push({ file: f, path: f.name, handle: null, srcPath: null });
+      if (isAudioFile(f)) out.push(fromBrowserFile(f, f.name, null));
       if (out.length >= MAX_FILES) break;
     }
   }
@@ -201,14 +192,11 @@ export async function scanDropped(dt: DataTransfer): Promise<ScannedFile[]> {
  */
 export async function scanDroppedNative(paths: string[]): Promise<ScannedFile[]> {
   const entries = (await scanAudioPaths(paths)).slice(0, MAX_FILES);
-  return sortFiles(await readNativeEntries(entries));
+  return sortFiles(entries.map(fromNativeEntry));
 }
 
 export function fromFileList(list: FileList | File[]): ScannedFile[] {
-  return sortFiles(Array.from(list).filter(isAudioFile).map((f) => ({
-    file: f,
-    path: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
-    handle: null,
-    srcPath: null,
-  })).slice(0, MAX_FILES));
+  return sortFiles(Array.from(list).filter(isAudioFile).map((f) =>
+    fromBrowserFile(f, (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name, null)
+  )).slice(0, MAX_FILES);
 }

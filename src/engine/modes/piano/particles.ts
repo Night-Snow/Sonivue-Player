@@ -1,14 +1,11 @@
 import * as THREE from 'three';
-import partVert from './shaders/particles.vert.glsl?raw';
-import partFrag from './shaders/particles.frag.glsl?raw';
+import partVert from './shaders/stardust.vert.glsl?raw';
+import partFrag from './shaders/stardust.frag.glsl?raw';
 import type { QualityLevel, ShaderPalette } from '../../types';
 
 const CAPACITY = 600;
 
-/**
- * 粒子池：单 Points + 三个属性（位置 / 剩余寿命 / 尺寸），全部 CPU 更新。
- * 容量按画质裁剪；用「与末尾交换」的方式压缩存活粒子，避免每帧分配。
- */
+/** 钢琴场景自己的星尘池：与其它视觉模式的光效互不复用，避免运动语义耦合。 */
 export class TrailParticles {
   readonly points: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
 
@@ -106,7 +103,6 @@ export class TrailParticles {
         this.life[i] = this.life[last]; this.ttl[i] = this.ttl[last]; this.size[i] = this.size[last];
         continue;
       }
-      // 轻微上浮 + 空气阻力，粒子是慢慢飘散而不是直线飞出
       this.vy[i] += 0.22 * step;
       const drag = Math.exp(-step * 1.6);
       this.vx[i] *= drag; this.vy[i] *= drag; this.vz[i] *= drag;

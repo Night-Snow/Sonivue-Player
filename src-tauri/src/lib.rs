@@ -31,6 +31,14 @@ pub struct MusicFile {
   /// 文件绝对路径，前端 convertFileSrc 直接消费
   pub path: String,
   pub size: u64,
+  pub modified_ms: u64,
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> u64 {
+  meta.modified().ok()
+    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+    .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+    .unwrap_or(0)
 }
 
 fn is_audio(name: &str) -> bool {
@@ -111,6 +119,7 @@ fn walk(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out: &mut Vec<Mus
         name,
         path: portable_path(&entry.path()),
         size: meta.len(),
+        modified_ms: modified_ms(&meta),
       });
     }
   }
@@ -120,7 +129,7 @@ fn walk(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out: &mut Vec<Mus
 // macro_rules! __cmd__scan_music_dir 与 `pub use __cmd__scan_music_dir;`，
 // 在 crate 根模块会触发 E0255。generate_handler! 与本函数同模块，私有即可。
 #[tauri::command]
-fn scan_music_dir(app: tauri::AppHandle, path: String) -> Result<Vec<MusicFile>, String> {
+async fn scan_music_dir(app: tauri::AppHandle, path: String) -> Result<Vec<MusicFile>, String> {
   let root = std::fs::canonicalize(PathBuf::from(&path))
     .map_err(|e| format!("目录无法解析：{e}"))?;
   if !root.is_dir() {
@@ -129,37 +138,47 @@ fn scan_music_dir(app: tauri::AppHandle, path: String) -> Result<Vec<MusicFile>,
   // 静态 asset scope 只覆盖常见音乐位置；用户自选的任意目录在这里按需放行
   let _ = app.asset_protocol_scope().allow_directory(&root, true);
 
-  let mut files = Vec::new();
-  let mut seen = HashSet::new();
-  walk(&root, 0, &mut seen, &mut files);
-  // Windows 路径大小写不敏感，排序也按小写走，避免 C:\ 与 c:\ 混排
-  files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
-  Ok(files)
+  tauri::async_runtime::spawn_blocking(move || {
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    walk(&root, 0, &mut seen, &mut files);
+    // Windows 路径大小写不敏感，排序也按小写走，避免 C:\ 与 c:\ 混排
+    files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    files
+  }).await.map_err(|e| format!("扫描任务失败：{e}"))
 }
 
 /// 拖放进来的路径列表：目录递归扫描，单个文件按音频白名单收下。
 /// 与 `scan_music_dir` 的差别只在入口——拖放拿到的是路径，可能混着文件和目录。
 #[tauri::command]
-fn scan_audio_paths(app: tauri::AppHandle, paths: Vec<String>) -> Result<Vec<MusicFile>, String> {
-  let mut files = Vec::new();
-  let mut seen = HashSet::new();
-  for raw in paths {
-    let path = PathBuf::from(&raw);
-    if path.is_dir() {
-      let root = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-      let _ = app.asset_protocol_scope().allow_directory(&root, true);
-      walk(&root, 0, &mut seen, &mut files);
-    } else {
-      let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-      if !is_audio(&name) {
-        continue;
+async fn scan_audio_paths(app: tauri::AppHandle, paths: Vec<String>) -> Result<Vec<MusicFile>, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in paths {
+      let path = PathBuf::from(&raw);
+      if path.is_dir() {
+        let root = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let _ = app.asset_protocol_scope().allow_directory(&root, true);
+        walk(&root, 0, &mut seen, &mut files);
+      } else {
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        if !is_audio(&name) {
+          continue;
+        }
+        // 散文件拖入没有目录级授权；只放行这一份音频，供标签 Range 与播放失败回退读取。
+        if let Ok(real) = std::fs::canonicalize(&path) {
+          let _ = app.asset_protocol_scope().allow_file(&real);
+        }
+        let meta = std::fs::metadata(&path).ok();
+        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let changed = meta.as_ref().map(modified_ms).unwrap_or(0);
+        files.push(MusicFile { name, path: portable_path(&path), size, modified_ms: changed });
       }
-      let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-      files.push(MusicFile { name, path: portable_path(&path), size });
     }
-  }
-  files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
-  Ok(files)
+    files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    files
+  }).await.map_err(|e| format!("扫描任务失败：{e}"))
 }
 
 /* ────────────────────────── 本地播放流服务 ──────────────────────────
@@ -250,6 +269,7 @@ fn serve_media(mut stream: TcpStream, srv: &MediaServer) -> std::io::Result<()> 
   let target = parts.next().unwrap_or("/").to_string();
 
   let mut range: Option<String> = None;
+  let mut origin: Option<String> = None;
   let mut consumed = request_line.len();
   loop {
     let mut line = String::new();
@@ -262,8 +282,11 @@ fn serve_media(mut stream: TcpStream, srv: &MediaServer) -> std::io::Result<()> 
       break;
     }
     if let Some((k, v)) = line.split_once(':') {
-      if k.trim().eq_ignore_ascii_case("range") {
+      let key = k.trim();
+      if key.eq_ignore_ascii_case("range") {
         range = Some(v.trim().to_string());
+      } else if key.eq_ignore_ascii_case("origin") {
+        origin = Some(v.trim().to_string());
       }
     }
   }
@@ -310,6 +333,14 @@ fn serve_media(mut stream: TcpStream, srv: &MediaServer) -> std::io::Result<()> 
   head.push_str(&format!("Content-Type: {}\r\n", mime_of(name)));
   head.push_str(&format!("Content-Length: {len}\r\n"));
   head.push_str("Accept-Ranges: bytes\r\n");
+  // <audio> 播放不要求 CORS，但恢复曲目的离线分析要经 fetch 读取回环流。
+  // 只放行本应用的 Tauri 生产 origin 与固定 Vite 开发 origin，不向任意网页开放响应体。
+  if let Some(allow_origin) = origin.as_deref().filter(|o| matches!(*o,
+    "http://tauri.localhost" | "https://tauri.localhost" | "tauri://localhost" | "http://127.0.0.1:5173"
+  )) {
+    head.push_str(&format!("Access-Control-Allow-Origin: {allow_origin}\r\n"));
+    head.push_str("Vary: Origin\r\n");
+  }
   if partial {
     head.push_str(&format!("Content-Range: bytes {start}-{end}/{total}\r\n"));
   }

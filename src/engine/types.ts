@@ -23,8 +23,6 @@ export interface MusicParams {
   songTime?: number;
   /** 是否正在播放；缺省视为播放中（纯视觉调试页没有播放器） */
   playing?: boolean;
-  /** 未来约 2 秒内的拍点（歌曲时间升序，最多 4 个）；只有离线时间线可用，实时链为空 */
-  futureBeats?: number[];
 }
 
 export const PARAM_KEYS = [
@@ -34,27 +32,27 @@ export const PARAM_KEYS = [
 export type ParamKey = (typeof PARAM_KEYS)[number];
 
 export const PARAM_LABELS: Record<ParamKey, string> = {
-  bass: '低频 20–160',
-  lowMid: '中低 160–500',
-  mid: '中频 500–2k',
-  high: '高频 2k–8k',
-  air: '空气 8k–16k',
-  rms: '时域能量 RMS',
-  peak: '频谱峰值',
-  flux: '频谱通量',
-  beat: '节拍包络',
-  centroid: '频谱重心',
-  loudness: '全曲相对音量',
+  bass: '低音',
+  lowMid: '中低音',
+  mid: '中音',
+  high: '高音',
+  air: '极高频',
+  rms: '当前响度',
+  peak: '声音峰值',
+  flux: '声音变化',
+  beat: '节拍强弱',
+  centroid: '音色亮度',
+  loudness: '整体响度',
 };
 
 /** 四条视野内轨迹各自绑定的频段（顺序即流编号） */
 export const STREAM_BANDS = ['high', 'mid', 'lowMid', 'bass'] as const;
 export type StreamBand = (typeof STREAM_BANDS)[number];
 export const STREAM_LABELS: Record<StreamBand, string> = {
-  high: '高频 2k–8k',
-  mid: '中频 500–2k',
-  lowMid: '中低 160–500',
-  bass: '低频 20–160',
+  high: '高音',
+  mid: '中音',
+  lowMid: '中低音',
+  bass: '低音',
 };
 /** 同一条 teal→暖色阶上的四个色位：不引入紫粉，又能区分四条轨迹 */
 export const STREAM_COLORS = ['#4FD8C0', '#7FCFB0', '#C7B778', '#E8A85C'] as const;

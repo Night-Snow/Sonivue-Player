@@ -1,18 +1,16 @@
 import * as THREE from 'three';
 import { PostChain } from './PostChain';
 import { TrailMode } from './modes/TrailMode';
-import { HopMode } from './modes/hop/HopMode';
 import { PianoMode } from './modes/piano/PianoMode';
 import type { PostProfile } from './PostChain';
 
 /**
  * 每套场景的后处理参数。共用一套参数只能迁就一个模式：
- * 轨迹是细线，辉光太重会糊成雾；钢琴是霓虹琴键，需要更厚的辉光才立得住；
+ * 轨迹是细线，辉光太重会糊成雾；钢琴是霓虹琴键，需要更厚的辉光才立得住。
  * 离散音符场景开屏幕余晖只会拖出残影，所以钢琴强制关闭。
  */
 const POST_PROFILES: Record<VisualModeId, PostProfile> = {
   trails: { bloomThreshold: 0.30, glowScale: 1.0, allowFeedback: true },
-  hop: { bloomThreshold: 0.28, glowScale: 1.1, allowFeedback: true },
   piano: { bloomThreshold: 0.26, glowScale: 1.45, allowFeedback: false },
 };
 import type { VisualMode, VisualModeId } from './modes/types';
@@ -95,11 +93,9 @@ export class VisualEngine {
   private ensureMode(id: VisualModeId): VisualMode {
     const cached = this.modes.get(id);
     if (cached) return cached;
-    const created: VisualMode = id === 'hop'
-      ? new HopMode(this.width / this.height)
-      : id === 'piano'
-        ? new PianoMode(this.width / this.height)
-        : new TrailMode(this.width / this.height);
+    const created: VisualMode = id === 'piano'
+      ? new PianoMode(this.width / this.height)
+      : new TrailMode(this.width / this.height);
     if (this.palette) created.setPalette(this.palette);
     created.setQuality(QUALITY_LEVELS[this.qIndex]);
     if (id === 'piano') (created as PianoMode).setZoom(this.pianoZoom);

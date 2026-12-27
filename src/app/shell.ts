@@ -5,24 +5,23 @@ export type ViewId = (typeof VIEW_IDS)[number];
 interface ViewCopy {
   kicker: string;
   title: string;
-  description: string;
+  description?: string;
 }
 
 const VIEW_COPY: Record<ViewId, ViewCopy> = {
   player: {
     kicker: '正在播放',
     title: '舞台',
-    description: '让音乐驱动轨迹、柱阵与琴键',
   },
   library: {
-    kicker: '本地媒体',
+    kicker: '本地音乐',
     title: '歌单',
     description: '整理、搜索并播放你的本地音乐',
   },
   settings: {
     kicker: '偏好设置',
     title: '设置',
-    description: '主题、舞台内容、歌词同步与窗口行为',
+    description: '主题、播放画面、歌词同步与窗口行为',
   },
   about: {
     kicker: '应用信息',
@@ -45,7 +44,7 @@ export class AppShell {
   private readonly panels = [...document.querySelectorAll<HTMLElement>('[data-view-panel]')];
   private readonly kicker = document.getElementById('viewKicker')!;
   private readonly title = document.getElementById('viewTitle')!;
-  private readonly description = document.getElementById('viewDescription')!;
+  private readonly description = document.getElementById('viewDescription') as HTMLParagraphElement | null;
 
   constructor() {
     window.addEventListener('hashchange', this.syncFromLocation);
@@ -88,7 +87,10 @@ export class AppShell {
     const copy = VIEW_COPY[view];
     this.kicker.textContent = copy.kicker;
     this.title.textContent = copy.title;
-    this.description.textContent = copy.description;
+    if (this.description) {
+      this.description.textContent = copy.description ?? '';
+      this.description.hidden = !copy.description;
+    }
     document.title = copy.title + ' · 声形 SONIVUE';
   }
 }

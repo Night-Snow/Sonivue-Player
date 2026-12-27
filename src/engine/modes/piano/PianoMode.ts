@@ -6,7 +6,7 @@ import { PianoBody } from './body';
 import { RisingNotes } from './rising';
 import { PianoCamera } from './camera';
 import { NoteMapper } from './notes';
-import { TrailParticles } from '../hop/particles';
+import { TrailParticles } from './particles';
 
 /** seek 判定阈值（歌曲时间跳变超过它就算 seek） */
 const SEEK_JUMP = 0.35;
