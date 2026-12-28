@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { VisualMode } from '../types';
-import type { EngineSettings, MusicParams, QualityLevel, ShaderPalette } from '../../types';
+import { BAND_COLORS, type EngineSettings, type MusicParams, type QualityLevel, type ShaderPalette } from '../../types';
 import { Keyboard, keyCenterX, strikeZ, glowY } from './keyboard';
 import { PianoBody } from './body';
 import { RisingNotes } from './rising';
@@ -66,10 +66,16 @@ export class PianoMode implements VisualMode {
     this.base.setRGB(p.base[0], p.base[1], p.base[2]);
     this.bg.copy(this.base);
     this.fog.color.copy(this.base);
-    this.keyboard.setPalette(p);
+    // 键盘与光柱沿用频谱色带：伴奏=中音薄荷，主旋律=中低音暖琥珀
+    const bandPalette: ShaderPalette = {
+      ...p,
+      cool: [BAND_COLORS[1][0], BAND_COLORS[1][1], BAND_COLORS[1][2]],
+      warm: [BAND_COLORS[2][0], BAND_COLORS[2][1], BAND_COLORS[2][2]],
+    };
+    this.keyboard.setPalette(bandPalette);
     this.body.setPalette(p);
-    this.rising.setPalette(p);
-    this.particles.setPalette(p);
+    this.rising.setPalette(bandPalette);
+    this.particles.setPalette(bandPalette);
     this.keyLight.color.setRGB(0.6 + p.cool[0] * 0.4, 0.6 + p.cool[1] * 0.4, 0.6 + p.cool[2] * 0.4);
     this.amb.color.setRGB(p.halo[0], p.halo[1], p.halo[2]);
   }

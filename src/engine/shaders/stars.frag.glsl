@@ -10,5 +10,5 @@ void main(){
   float a = smoothstep(0.5, 0.0, d);
   a *= a;
   vec3 col = mix(uCool, uWarm, step(0.86, vSeed));
-  gl_FragColor = vec4(col * a * (0.16 + vEnergy * 0.42) * uGlow, a);
+  gl_FragColor = vec4(col * a * (0.09 + vEnergy * 0.24) * uGlow, a);
 }

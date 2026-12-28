@@ -81,11 +81,11 @@ export class SpaceField {
   /** 主题联动：星尘/网格用轨迹冷色的暗版与暖色的暗版 */
   setPalette(cool: [number, number, number], warm: [number, number, number]): void {
     const s = this.starMat.uniforms;
-    (s.uCool.value as THREE.Vector3).set(cool[0] * 0.92, cool[1] * 0.92, cool[2] * 0.92);
-    (s.uWarm.value as THREE.Vector3).set(warm[0] * 0.98, warm[1] * 0.96, warm[2] * 0.94);
+    (s.uCool.value as THREE.Vector3).set(cool[0] * 0.86, cool[1] * 0.86, cool[2] * 0.86);
+    (s.uWarm.value as THREE.Vector3).set(warm[0] * 0.90, warm[1] * 0.88, warm[2] * 0.86);
     const g = this.gridMat.uniforms;
-    (g.uCool.value as THREE.Vector3).set(cool[0] * 0.62, cool[1] * 0.65, cool[2] * 0.68);
-    (g.uWarm.value as THREE.Vector3).set(warm[0] * 0.74, warm[1] * 0.85, warm[2] * 0.94);
+    (g.uCool.value as THREE.Vector3).set(cool[0] * 0.46, cool[1] * 0.50, cool[2] * 0.54);
+    (g.uWarm.value as THREE.Vector3).set(warm[0] * 0.58, warm[1] * 0.66, warm[2] * 0.72);
   }
 
   setQuality(scale: number): void {

@@ -1,8 +1,8 @@
 import {
-  SLOT_CONF, SLOT_LOUDNESS, SLOT_PITCH, SLOT_RMS, STRIDE,
+  SLOT_CONF, SLOT_LOUDNESS, SLOT_PITCH, SLOT_RMS, SLOT_SPEC, STRIDE,
   type AnalyzeRequest, type AnalyzeResponse, type Timeline,
 } from './timelineCore';
-import type { MusicParams } from '../engine/types';
+import { SPECTRUM_BANDS, type MusicParams } from '../engine/types';
 
 /**
  * 离线音频时间线（对外入口）：整首歌解码后按固定 60Hz 逐帧做 FFT，
@@ -189,6 +189,7 @@ export function sampleTimeline(
   // 音高不能插值（会得到不存在的中间音），取离当前时刻更近的那一帧
   out.pitch = d[m < 0.5 ? a + SLOT_PITCH : b + SLOT_PITCH];
   out.pitchConf = mix(SLOT_CONF);
+  for (let b = 0; b < SPECTRUM_BANDS; b++) out.spectrum[b] = mix(SLOT_SPEC + b);
   out.time = renderTime;
   out.dt = dt;
 }

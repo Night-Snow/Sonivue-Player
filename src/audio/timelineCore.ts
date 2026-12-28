@@ -1,4 +1,5 @@
 import { computeFeatures, createFeatureState } from './features';
+import { SPECTRUM_BANDS } from '../engine/types';
 import { PitchTracker } from './pitch';
 
 /**
@@ -15,14 +16,16 @@ const FPS = 60;
 /** 与实时分析链保持同样的窗长，频段划分才能对齐 */
 const FFT_SIZE = 2048;
 const BINS = FFT_SIZE / 2;
-/** 每帧存 11 个音乐参数 + 4 个频段 onset + 主旋律音高与置信度 */
-export const STRIDE = 17;
+/** 每帧存 11 个音乐参数 + 4 个频段 onset + 主旋律音高与置信度 + 32 段频谱 */
+export const STRIDE = 17 + SPECTRUM_BANDS;
 export const SLOT_RMS = 5;
 export const SLOT_LOUDNESS = 10;
 /** 主旋律 MIDI 音高（0 = 该帧无明确主旋律）；音高是离散值，不做插值 */
 export const SLOT_PITCH = 15;
 /** 主旋律置信度 0..255 */
 export const SLOT_CONF = 16;
+/** 32 段对数频谱能量起始槽位（0..255），紧跟在 17 个基础槽位之后 */
+export const SLOT_SPEC = 17;
 /** 与 AnalyserNode 相同的 dB 映射范围，离线特征与实时特征处于同一量纲 */
 const MIN_DB = -85;
 const MAX_DB = -12;
@@ -204,6 +207,8 @@ export function analyzeMono(
     const pr = pitch.update(prevMag, p.rms);
     data8[o + SLOT_PITCH] = pr.midi;
     data8[o + SLOT_CONF] = quant(pr.conf);
+    // 32 段对数频谱：给频谱模式按帧查表，和实时链用同一套频段划分
+    for (let b = 0; b < SPECTRUM_BANDS; b++) data8[o + SLOT_SPEC + b] = quant(p.spectrum[b]);
 
     if ((f + 1) % CHUNK === 0 && onProgress) onProgress((f + 1) / frames);
   }

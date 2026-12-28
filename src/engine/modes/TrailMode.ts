@@ -5,7 +5,7 @@ import { TrailStream } from '../TrailStream';
 import { SpaceField } from '../SpaceField';
 import { CameraRig } from '../CameraRig';
 import type { VisualMode } from './types';
-import type { EngineSettings, MusicParams, QualityLevel, ShaderPalette } from '../types';
+import { BAND_COLORS, type EngineSettings, type MusicParams, type QualityLevel, type ShaderPalette } from '../types';
 
 /**
  * 轨迹模式（原有可视化）：四条频段轨迹在深空里持续折向延伸，相机贴着四点质心漂移取景。
@@ -52,7 +52,7 @@ export class TrailMode implements VisualMode {
     (b.uHaloWarm.value as THREE.Vector3).set(
       p.warm[0] * 0.78, p.warm[1] * 0.88, p.warm[2] * 0.90,
     );
-    this.trails.setPalette(p.cool, p.warm);
+    this.trails.setPalette(BAND_COLORS);
     this.space.setPalette(p.cool, p.warm);
   }
 

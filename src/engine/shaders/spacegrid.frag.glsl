@@ -17,6 +17,6 @@ void main(){
   float far = 1.0 - smoothstep(28.0, 100.0, dist);
 
   vec3 col = mix(uCool, uWarm, uBass * 0.45);
-  float a = line * far * (0.13 + uBass * 0.16 + uFlux * 0.06 + uBeat * 0.09);
+  float a = line * far * (0.055 + uBass * 0.075 + uFlux * 0.028 + uBeat * 0.04);
   gl_FragColor = vec4(col * a, a);
 }

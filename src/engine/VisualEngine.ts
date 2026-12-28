@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PostChain } from './PostChain';
 import { TrailMode } from './modes/TrailMode';
+import { SpectrumMode } from './modes/SpectrumMode';
 import { PianoMode } from './modes/piano/PianoMode';
 import type { PostProfile } from './PostChain';
 
@@ -10,8 +11,9 @@ import type { PostProfile } from './PostChain';
  * 离散音符场景开屏幕余晖只会拖出残影，所以钢琴强制关闭。
  */
 const POST_PROFILES: Record<VisualModeId, PostProfile> = {
-  trails: { bloomThreshold: 0.30, glowScale: 1.0, allowFeedback: true },
-  piano: { bloomThreshold: 0.26, glowScale: 1.45, allowFeedback: false },
+  spectrum: { bloomThreshold: 0.36, glowScale: 0.80, allowFeedback: false },
+  trails: { bloomThreshold: 0.34, glowScale: 0.78, allowFeedback: true },
+  piano: { bloomThreshold: 0.30, glowScale: 1.05, allowFeedback: false },
 };
 import type { VisualMode, VisualModeId } from './modes/types';
 import {
@@ -33,7 +35,7 @@ export class VisualEngine {
 
   /** 活动场景 */
   private mode: VisualMode;
-  private modeId: VisualModeId = 'trails';
+  private modeId: VisualModeId = 'spectrum';
   /** 已经创建过的场景全部常驻：轨迹模式切开后要重烧 150 帧预热，重建等于切回必空场 */
   private modes = new Map<VisualModeId, VisualMode>();
   /** 主题可能在模式创建之前就推过调色板，这里缓存一份用于新场景初始化 */
@@ -95,7 +97,9 @@ export class VisualEngine {
     if (cached) return cached;
     const created: VisualMode = id === 'piano'
       ? new PianoMode(this.width / this.height)
-      : new TrailMode(this.width / this.height);
+      : id === 'trails'
+        ? new TrailMode(this.width / this.height)
+        : new SpectrumMode(this.width / this.height);
     if (this.palette) created.setPalette(this.palette);
     created.setQuality(QUALITY_LEVELS[this.qIndex]);
     if (id === 'piano') (created as PianoMode).setZoom(this.pianoZoom);

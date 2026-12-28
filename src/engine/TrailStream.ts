@@ -3,7 +3,7 @@ import trailVert from './shaders/trails.vert.glsl?raw';
 import trailFrag from './shaders/trails.frag.glsl?raw';
 import headVert from './shaders/heads.vert.glsl?raw';
 import headFrag from './shaders/heads.frag.glsl?raw';
-import { STREAM_BANDS, emptyParams, type MusicParams, type EngineSettings } from './types';
+import { STREAM_BANDS, BAND_COLORS, emptyParams, type MusicParams, type EngineSettings } from './types';
 
 const STREAMS = STREAM_BANDS.length;
 const MAX_POINTS = 900;                  // 单条流在「当前视野内」的容量上限（非世界边界）
@@ -95,9 +95,10 @@ export class TrailStream {
         uLineWidth: { value: 0.058 },
         uBeat: { value: 0 },
         uGlow: { value: 1 },
-        uCentroid: { value: 0 },
-        uCool: { value: new THREE.Vector3(0.31, 0.85, 0.75) },
-        uWarm: { value: new THREE.Vector3(0.91, 0.66, 0.36) },
+        uHigh: { value: new THREE.Vector3(BAND_COLORS[0][0], BAND_COLORS[0][1], BAND_COLORS[0][2]) },
+        uMid: { value: new THREE.Vector3(BAND_COLORS[1][0], BAND_COLORS[1][1], BAND_COLORS[1][2]) },
+        uLowMid: { value: new THREE.Vector3(BAND_COLORS[2][0], BAND_COLORS[2][1], BAND_COLORS[2][2]) },
+        uBass: { value: new THREE.Vector3(BAND_COLORS[3][0], BAND_COLORS[3][1], BAND_COLORS[3][2]) },
       },
       transparent: true,
       side: THREE.DoubleSide,
@@ -120,8 +121,10 @@ export class TrailStream {
       fragmentShader: headFrag,
       uniforms: {
         uDpr: { value: 1 }, uBeat: { value: 0 }, uBass: { value: 0 }, uGlow: { value: 1 },
-        uCool: { value: new THREE.Vector3(0.46, 0.96, 0.87) },
-        uWarm: { value: new THREE.Vector3(1.0, 0.80, 0.50) },
+        uHigh: { value: new THREE.Vector3(BAND_COLORS[0][0], BAND_COLORS[0][1], BAND_COLORS[0][2]) },
+        uMid: { value: new THREE.Vector3(BAND_COLORS[1][0], BAND_COLORS[1][1], BAND_COLORS[1][2]) },
+        uLowMid: { value: new THREE.Vector3(BAND_COLORS[2][0], BAND_COLORS[2][1], BAND_COLORS[2][2]) },
+        uLow: { value: new THREE.Vector3(BAND_COLORS[3][0], BAND_COLORS[3][1], BAND_COLORS[3][2]) },
       },
       transparent: true,
       blending: THREE.CustomBlending,
@@ -370,18 +373,20 @@ export class TrailStream {
 
   set visible(v: boolean) { this.group.visible = v; }
 
-  /** 主题联动：轨迹与头点用同一组冷/暖色，头点略提亮 */
-  setPalette(cool: [number, number, number], warm: [number, number, number]): void {
-    const t = this.material.uniforms;
-    (t.uCool.value as THREE.Vector3).set(cool[0], cool[1], cool[2]);
-    (t.uWarm.value as THREE.Vector3).set(warm[0], warm[1], warm[2]);
-    const h = this.headMaterial.uniforms;
-    (h.uCool.value as THREE.Vector3).set(
-      Math.min(1, cool[0] * 1.35 + 0.04), Math.min(1, cool[1] * 1.12), Math.min(1, cool[2] * 1.16),
-    );
-    (h.uWarm.value as THREE.Vector3).set(
-      Math.min(1, warm[0] * 1.10), Math.min(1, warm[1] * 1.20), Math.min(1, warm[2] * 1.38),
-    );
+  /** 频段配色：四条流各自用高/中/中低/低的固定色，头点沿同一色并提亮 */
+  setPalette(bands: ReadonlyArray<readonly [number, number, number]>): void {
+    // 头点材质里 uBass 已用于点尺寸，低频色改叫 uLow，避免同名 uniform 语义打架
+    const trailNames = ['uHigh', 'uMid', 'uLowMid', 'uBass'] as const;
+    const headNames = ['uHigh', 'uMid', 'uLowMid', 'uLow'] as const;
+    const apply = (mat: THREE.ShaderMaterial, names: readonly string[]): void => {
+      for (let i = 0; i < names.length; i++) {
+        const c = bands[i] ?? BAND_COLORS[i];
+        const uni = mat.uniforms[names[i]];
+        if (uni) (uni.value as THREE.Vector3).set(c[0], c[1], c[2]);
+      }
+    };
+    apply(this.material, trailNames);
+    apply(this.headMaterial, headNames);
   }
 
   get visiblePoints(): number { return this.geos.reduce((a, g) => a + g.count, 0); }
@@ -415,7 +420,6 @@ export class TrailStream {
     u.uTime.value = p.time;
     u.uBeat.value = p.beat * s.sensitivity;
     u.uGlow.value = s.glow;
-    u.uCentroid.value = p.centroid;
     const h = this.headMaterial.uniforms;
     h.uDpr.value = dpr;
     h.uBeat.value = p.beat * s.sensitivity;

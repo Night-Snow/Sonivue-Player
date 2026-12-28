@@ -9,7 +9,8 @@ import { Player } from './Player';
 import { isTauri, setCloseToTray } from './native';
 import { scanDirectory, scanDropped, scanDroppedNative, fromFileList } from './scanner';
 import { saveLibrary, saveLibraryIncremental, loadLibrary, clearLibrary } from './store';
-import { applyTheme, loadThemeState, presetById, saveThemeState } from './theme';
+import { applyTheme, loadThemeState, presetById, saveThemeState, setArtworkColors } from './theme';
+import { extractArtworkColors } from './artwork';
 import { DEFAULT_OPTIONS, THEME_PRESETS, type CursorStyle, type ScannedFile, type Track, type VisualModeId } from './types';
 import { loadLyrics, lyricIndexAt, type LyricTimeline } from './lyrics';
 import { AppShell, type ViewId } from './shell';
@@ -56,6 +57,22 @@ visual?.setMode(themeState.options.visualMode);
 document.documentElement.dataset.lowfx = visual?.softwareRenderer ? 'on' : 'off';
 if (visual) visual.onLowFx = (low) => { document.documentElement.dataset.lowfx = low ? 'on' : 'off'; };
 
+/* ── 封面取色：切歌后异步取主色并推给主题，异步回来先核对代次 ── */
+let artToken = 0;
+function updateArtwork(t: Track | null): void {
+  const token = ++artToken;
+  if (!t?.cover) {
+    setArtworkColors(null);
+    applyTheme(themeState, visual);
+    return;
+  }
+  void extractArtworkColors(t.cover).then((colors) => {
+    if (token !== artToken) return;
+    setArtworkColors(colors);
+    applyTheme(themeState, visual);
+  });
+}
+
 /* ── 播放器 ── */
 const player = new Player(audioEl, audio, {
   onChange: () => { renderList(); renderTransport(); },
@@ -79,6 +96,13 @@ function fmtSize(b: number): string {
 /** 切换 sprite 图标：只改 <use> 的 href，不动外层 <svg id>，保证既有元素引用一直有效 */
 function setIcon(id: string, name: string): void {
   $(id).querySelector('use')?.setAttribute('href', '#' + name);
+}
+/** 封面槽位：有图显示 img，无图显示回退图标；两个节点必须成对传入 */
+function setCoverImage(imgId: string, fallbackId: string, src: string | null): void {
+  const img = $(imgId) as HTMLImageElement;
+  const fallback = $(fallbackId);
+  if (src) { img.src = src; img.hidden = false; fallback.hidden = true; }
+  else { img.hidden = true; fallback.hidden = false; }
 }
 
 /* ── 参数面板（右栏） ── */
@@ -232,6 +256,15 @@ function renderNow(t: Track | null): void {
   $('sideNowTitle').textContent = t ? t.title : '尚未播放';
   $('sideNowArtist').textContent = t ? (t.artist || '未知艺术家') : '从歌单选择音乐';
   $('sidebarNow').classList.toggle('has-track', !!t);
+  $('dockTitle').textContent = t ? t.title : '尚未播放';
+  $('dockArtist').textContent = t ? (t.artist || '未知艺术家') : '从歌单选择音乐';
+  setCoverImage('dockCover', 'dockCoverFallback', t?.cover || null);
+  setCoverImage('sideNowCover', 'sideNowIcon', t?.cover || null);
+  // 舞台环境层：模糊封面 + 左下柔光，没有封面时退回强调色氛围
+  const ambient = $('stageAmbient');
+  ambient.style.backgroundImage = t?.cover ? `url("${t.cover}")` : '';
+  ambient.dataset.on = t?.cover ? 'true' : 'false';
+  updateArtwork(t);
   if (!t) return;
   const img = $('cover') as HTMLImageElement;
   const fallback = $('coverFallback');
@@ -391,12 +424,15 @@ function renderTime(): void {
   const cur = player.currentTime;
   $('tCur').textContent = fmtTime(cur);
   $('tDur').textContent = d ? fmtTime(d) : '0:00';
-  if (!seeking) seek.value = String(d ? Math.round(cur / d * 1000) : 0);
+  const ratio = d ? cur / d : 0;
+  if (!seeking) seek.value = String(Math.round(ratio * 1000));
+  $('seekFill').style.width = (Math.max(0, Math.min(1, ratio)) * 100).toFixed(2) + '%';
   $('seekBuffer').style.width = (player.bufferedRatio * 100).toFixed(1) + '%';
 }
 function renderTransport(): void {
   const playing = !player.paused;
-  setIcon('playIcon', playing ? 'ph-pause-fill' : 'ph-play-fill');
+  setIcon('playIcon', playing ? 'ph-pause' : 'ph-play');
+  $('dock').dataset.playing = String(playing && !player.analyzing);
   // 分析期间不放声音：整曲离线解码与原生播放解码互相抢资源，是换歌无声/爆音的来源
   const busy = player.analyzing;
   const playBtn = $('play') as HTMLButtonElement;
@@ -415,7 +451,7 @@ function renderTransport(): void {
 
   vol.value = String(player.volume);
   $('volPct').textContent = Math.round(player.volume * 100) + '%';
-  setIcon('volIcon', player.volume === 0 ? 'ph-speaker-x-fill' : 'ph-speaker-high-fill');
+  setIcon('volIcon', player.volume === 0 ? 'ph-speaker-x' : 'ph-speaker-high');
   $('btnMute').setAttribute('aria-label', player.volume === 0 ? '取消静音' : '静音');
 }
 
@@ -670,11 +706,11 @@ $('btnResetAccent').addEventListener('click', () => {
   syncSettingsUI();
 });
 /** 只列布尔型选项：AppOptions 里还有 lyricOffset 这种数值项，不能进勾选表 */
-type BooleanOption = 'inspector' | 'now' | 'legend' | 'lyrics' | 'palette' | 'cursor' | 'closeToTray';
+type BooleanOption = 'inspector' | 'now' | 'legend' | 'lyrics' | 'palette' | 'artworkColor' | 'cursor' | 'closeToTray';
 const optionInputs: Array<[string, BooleanOption]> = [
   ['optInspector', 'inspector'], ['optNow', 'now'],
-  ['optLegend', 'legend'], ['optLyrics', 'lyrics'], ['optPalette', 'palette'], ['optCursor', 'cursor'],
-  ['optCloseToTray', 'closeToTray'],
+  ['optLegend', 'legend'], ['optLyrics', 'lyrics'], ['optPalette', 'palette'],
+  ['optArtworkColor', 'artworkColor'], ['optCursor', 'cursor'], ['optCloseToTray', 'closeToTray'],
 ];
 optionInputs.forEach(([id, key]) => {
   const el = $(id) as HTMLInputElement;
@@ -725,12 +761,12 @@ document.querySelectorAll<HTMLInputElement>('input[name="visualMode"]').forEach(
   el.addEventListener('change', () => {
     if (!el.checked) return;
     applyVisualMode(el.value as VisualModeId);
-    setStatus('画面风格：' + (el.value === 'piano' ? '虚拟钢琴' : '流光轨迹'));
+    setStatus('画面风格：' + VIZ_NAMES[el.value as VisualModeId]);
   });
 });
-/** 快捷键 V：在两种画面风格之间循环切换 */
-const VIZ_ORDER: VisualModeId[] = ['trails', 'piano'];
-const VIZ_NAMES: Record<VisualModeId, string> = { trails: '流光轨迹', piano: '虚拟钢琴' };
+/** 快捷键 V：在三种画面风格之间循环切换 */
+const VIZ_ORDER: VisualModeId[] = ['spectrum', 'trails', 'piano'];
+const VIZ_NAMES: Record<VisualModeId, string> = { spectrum: '频谱律动', trails: '流光轨迹', piano: '虚拟钢琴' };
 function toggleVisualMode(): void {
   const next = VIZ_ORDER[(VIZ_ORDER.indexOf(themeState.options.visualMode) + 1) % VIZ_ORDER.length];
   applyVisualMode(next);
@@ -783,7 +819,7 @@ function applyPianoZoom(): void {
 pianoZoomInput.addEventListener('input', applyPianoZoom);
 
 $('btnResetSettings').addEventListener('click', () => {
-  themeState.id = 'midnight';
+  themeState.id = 'ocean';
   themeState.accent = null;
   themeState.options = { ...DEFAULT_OPTIONS };
   applyTheme(themeState, visual);

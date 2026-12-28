@@ -66,6 +66,8 @@ export interface AppOptions {
   /** 钢琴模式视野远近：0 = 约 4 个八度特写，1 = 完整 88 键 */
   pianoZoom: number;
   palette: boolean;
+  /** 界面与画面强调色跟随当前专辑封面取色（默认开启，无封面或灰度封面回退主题色） */
+  artworkColor: boolean;
   /** 全屏时用页面自绘指针替代系统光标（默认开启） */
   cursor: boolean;
   /** 自绘指针外观：经典箭头（默认）、四角星、柔光圆圈 */
@@ -75,9 +77,9 @@ export interface AppOptions {
 }
 
 export const DEFAULT_OPTIONS: AppOptions = {
-  inspector: true, now: true, legend: true, lyrics: true, palette: true, cursor: true, cursorStyle: 'arrow',
+  inspector: true, now: true, legend: true, lyrics: true, palette: true, artworkColor: true, cursor: true, cursorStyle: 'arrow',
   closeToTray: false,
-  visualMode: 'trails',
+  visualMode: 'spectrum',
   lyricOffset: 0, lyricScale: 1,
   pianoZoom: 0,
 };
@@ -99,29 +101,24 @@ export interface ThemePreset {
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
-    id: 'deep-teal', name: '深青舞台', accent: '#4FD8C0',
-    swatches: ['#0B0F12', '#1C272E', '#4FD8C0'],
-    palette: { base: [0.043, 0.059, 0.071], cool: [0.31, 0.85, 0.75], warm: [0.91, 0.66, 0.36], halo: [0.20, 0.72, 0.62] },
+    id: 'ocean', name: '深海冰蓝', accent: '#63B3ED',
+    swatches: ['#0B0E14', '#18212D', '#63B3ED'],
+    palette: { base: [0.043, 0.055, 0.078], cool: [0.39, 0.70, 0.93], warm: [0.85, 0.65, 0.42], halo: [0.24, 0.48, 0.68] },
   },
   {
-    id: 'midnight', name: '午夜蓝', accent: '#67A8F5',
-    swatches: ['#0A1020', '#1B2942', '#67A8F5'],
-    palette: { base: [0.035, 0.055, 0.105], cool: [0.36, 0.66, 0.98], warm: [0.96, 0.76, 0.48], halo: [0.24, 0.48, 0.92] },
+    id: 'mint', name: '薄荷青', accent: '#75D5D0',
+    swatches: ['#0B0E14', '#18212D', '#75D5D0'],
+    palette: { base: [0.043, 0.055, 0.078], cool: [0.46, 0.84, 0.82], warm: [0.85, 0.65, 0.42], halo: [0.28, 0.58, 0.56] },
   },
   {
-    id: 'copper', name: '暖铜', accent: '#E8A05C',
-    swatches: ['#14100D', '#33261E', '#E8A05C'],
-    palette: { base: [0.060, 0.045, 0.034], cool: [0.94, 0.60, 0.34], warm: [0.98, 0.86, 0.58], halo: [0.86, 0.44, 0.22] },
+    id: 'sage', name: '雾松绿', accent: '#8FC9AD',
+    swatches: ['#0B0E14', '#18212D', '#8FC9AD'],
+    palette: { base: [0.043, 0.055, 0.078], cool: [0.56, 0.79, 0.68], warm: [0.88, 0.70, 0.46], halo: [0.34, 0.55, 0.46] },
   },
   {
-    id: 'forest', name: '森绿', accent: '#78CF88',
-    swatches: ['#0A120F', '#1D3327', '#78CF88'],
-    palette: { base: [0.035, 0.060, 0.045], cool: [0.46, 0.86, 0.54], warm: [0.92, 0.82, 0.42], halo: [0.32, 0.72, 0.42] },
-  },
-  {
-    id: 'paper', name: '纸白界面', accent: '#0F7D6B',
-    swatches: ['#E9EDEB', '#DCE4E0', '#0F7D6B'],
-    palette: { base: [0.043, 0.059, 0.071], cool: [0.24, 0.78, 0.68], warm: [0.90, 0.70, 0.42], halo: [0.16, 0.62, 0.54] },
+    id: 'amber', name: '暖琥珀', accent: '#D9A66C',
+    swatches: ['#0B0E14', '#18212D', '#D9A66C'],
+    palette: { base: [0.043, 0.055, 0.078], cool: [0.85, 0.65, 0.42], warm: [0.91, 0.76, 0.48], halo: [0.55, 0.38, 0.22] },
   },
 ];
 

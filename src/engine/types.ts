@@ -17,6 +17,8 @@ export interface MusicParams {
   pitch: number;
   /** 主旋律置信度 0..1 */
   pitchConf: number;
+  /** 32 段对数频谱能量（0..1，低频→高频），频谱模式专用 */
+  spectrum: Float32Array;
   time: number;      // 秒
   dt: number;        // 帧间隔，秒
   /** 播放位置（秒）。由 Player 填写，音频特征层不产出；缺省按 0 处理 */
@@ -24,6 +26,9 @@ export interface MusicParams {
   /** 是否正在播放；缺省视为播放中（纯视觉调试页没有播放器） */
   playing?: boolean;
 }
+
+/** 频谱模式的频段数：离线时间线与实时链共用同一套对数频段 */
+export const SPECTRUM_BANDS = 32;
 
 export const PARAM_KEYS = [
   'bass', 'lowMid', 'mid', 'high', 'air',
@@ -54,8 +59,15 @@ export const STREAM_LABELS: Record<StreamBand, string> = {
   lowMid: '中低音',
   bass: '低音',
 };
-/** 同一条 teal→暖色阶上的四个色位：不引入紫粉，又能区分四条轨迹 */
-export const STREAM_COLORS = ['#4FD8C0', '#7FCFB0', '#C7B778', '#E8A85C'] as const;
+/** 四频段色（高→低）：冰蓝 / 薄荷 / 暖琥珀 / 柔橙，对应风格描述的频谱色映射 */
+export const STREAM_COLORS = ['#70C9E8', '#8FC9AD', '#D9A66C', '#E39B60'] as const;
+/** 同一组色的 0..1 RGB，顺序同 STREAM_BANDS（high / mid / lowMid / bass），送进 GLSL */
+export const BAND_COLORS: ReadonlyArray<readonly [number, number, number]> = [
+  [0.44, 0.79, 0.91],
+  [0.56, 0.79, 0.68],
+  [0.85, 0.65, 0.42],
+  [0.89, 0.61, 0.38],
+];
 
 export function emptyParams(): MusicParams {
   return {
@@ -64,6 +76,7 @@ export function emptyParams(): MusicParams {
     bandBeat: [0, 0, 0, 0],
     pitch: 0,
     pitchConf: 0,
+    spectrum: new Float32Array(SPECTRUM_BANDS),
     time: 0, dt: 0.016,
   };
 }

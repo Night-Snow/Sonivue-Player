@@ -1,4 +1,4 @@
-import type { MusicParams } from '../engine/types';
+import { SPECTRUM_BANDS, type MusicParams } from '../engine/types';
 
 /** 单频段的自适应 onset 状态：短时基线、冷却、包络、触发边沿 */
 interface BandOnset {
@@ -29,6 +29,8 @@ export interface FeatureState {
     ceil: number;
     loudness: number;
   };
+  /** 频谱模式的 32 段能量（每帧覆盖写入，复用同一块内存） */
+  spectrum: Float32Array;
 }
 
 export function createFeatureState(bins: number): FeatureState {
@@ -46,7 +48,33 @@ export function createFeatureState(bins: number): FeatureState {
     },
     // 从「全曲最响」与「全曲最静」起算：起始几秒快速吸收真实范围，之后按整首歌尺度缓慢漂移
     dyn: { floor: 1, ceil: 0, loudness: 0 },
+    spectrum: new Float32Array(SPECTRUM_BANDS),
   };
+}
+
+/**
+ * 把 1024 点频谱压成 32 段对数频段（30Hz–14kHz）。
+ * 离线时间线与实时链共用这一份换算，两路频谱模式的柱高才一致。
+ */
+export function computeSpectrumBands(freq: Uint8Array, sampleRate: number, out: Float32Array): void {
+  const bins = freq.length;
+  const nyq = sampleRate / 2;
+  const lo = 30;
+  const hi = Math.min(14000, nyq * 0.92);
+  const ratio = Math.pow(hi / lo, 1 / SPECTRUM_BANDS);
+  let edge = lo;
+  for (let b = 0; b < SPECTRUM_BANDS; b++) {
+    const next = edge * ratio;
+    const a = Math.max(0, Math.floor((edge / nyq) * bins));
+    const c = Math.min(bins - 1, Math.max(a, Math.ceil((next / nyq) * bins) - 1));
+    let sum = 0;
+    for (let i = a; i <= c; i++) sum += freq[i];
+    const avg = sum / ((c - a + 1) * 255);
+    // 高频能量天然偏低：给一条温和的倾斜补偿，右侧柱子才不会全部贴底
+    const tilt = 0.68 + 0.72 * (b / (SPECTRUM_BANDS - 1));
+    out[b] = Math.min(1, avg * tilt);
+    edge = next;
+  }
 }
 
 function bandEnergy(freq: Uint8Array, sampleRate: number, bins: number, lo: number, hi: number): number {
@@ -164,6 +192,8 @@ export function computeFeatures(
     bandBeat[i] = o.env;
   }
 
+  computeSpectrumBands(freq, sampleRate, state.spectrum);
+
   const e = state.env;
   e.bass = envelope(e.bass, raw.bass, dt);
   e.lowMid = envelope(e.lowMid, raw.lowMid, dt);
@@ -206,6 +236,7 @@ export function computeFeatures(
     // 需要主旋律时由离线时间线产出，见 pitch.ts
     pitch: 0,
     pitchConf: 0,
+    spectrum: state.spectrum,
     time,
     dt,
   };

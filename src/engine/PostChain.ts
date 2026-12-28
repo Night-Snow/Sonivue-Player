@@ -6,12 +6,12 @@ import blurFrag from './shaders/blur.frag.glsl?raw';
 import compositeFrag from './shaders/composite.frag.glsl?raw';
 import type { MusicParams, EngineSettings } from './types';
 
-function makeRT(w: number, h: number, depth = false): THREE.WebGLRenderTarget {
+function makeRT(w: number, h: number, depth = false, type: THREE.TextureDataType = THREE.UnsignedByteType): THREE.WebGLRenderTarget {
   const rt = new THREE.WebGLRenderTarget(Math.max(2, w), Math.max(2, h), {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     format: THREE.RGBAFormat,
-    type: THREE.UnsignedByteType,
+    type,
     depthBuffer: depth,
     stencilBuffer: false,
   });
@@ -94,12 +94,18 @@ export class PostChain {
       depthTest: false, depthWrite: false,
     });
 
+    // 场景 RT 用半浮点：深色底的径向渐变如果先量化到 8-bit，再经过合成色调映射放大，
+    // 会出现一圈圈同心色阶环（随音乐亮度变化而扩缩）。不支持半浮点时退回 8-bit，
+    // 由场景 shader 里的抖动噪声兜底。
+    const hdr = renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float');
+    const sceneType = hdr ? THREE.HalfFloatType : THREE.UnsignedByteType;
+
     // 只有场景 RT 需要深度：三维场景模式要靠它做遮挡。轨迹模式的材质全部
     // depthTest/depthWrite:false，多一份深度附件对它们没有任何影响，所以这里常开，
     // 不按模式重建 RT（depthBuffer 是创建期属性，按模式切换只能维护两套目标）。
-    this.sceneRT = makeRT(w, h, true);
-    this.prevRT = makeRT(w, h);
-    this.nextRT = makeRT(w, h);
+    this.sceneRT = makeRT(w, h, true, sceneType);
+    this.prevRT = makeRT(w, h, false, sceneType);
+    this.nextRT = makeRT(w, h, false, sceneType);
     this.brightRT = makeRT(Math.max(2, w >> 1), Math.max(2, h >> 1));
     this.blurRT = makeRT(Math.max(2, w >> 1), Math.max(2, h >> 1));
     this.bloomW = this.brightRT.width;
